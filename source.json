@@ -20,6 +20,16 @@
       "category": "entertainment",
       "versions": [
         {
+          "version": "1.1.0-beta.4",
+          "buildVersion": "162",
+          "date": "2026-11-29T17:19:43Z",
+          "localizedDescription": "What's new in this build:\n• Rebuilt with no visible changes\n\nInstall: sign it in Feather with the same certificate as your installed Nuvio and install it over the existing app (don't delete the old one).\n",
+          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-1.1.0-beta.4-162/Nuvio-IMDb-1.1.0-beta.4-162.ipa",
+          "size": 82547621,
+          "sha256": "40bbce492c9f02993a5dd53952e336aa513e0fe78d4ece943241dd1396127221",
+          "minOSVersion": "16.1"
+        },
+        {
           "version": "1.1.0-beta.3",
           "buildVersion": "160",
           "date": "2026-11-22T10:06:06Z",
