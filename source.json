@@ -23,10 +23,10 @@
           "version": "1.1.0-beta.4",
           "buildVersion": "162",
           "date": "2026-11-29T17:19:43Z",
-          "localizedDescription": "What's new in this build:\n• Opening a title no longer shows a black area at the top while the big background image loads; you see the poster until it's ready.\n\nSame version number as before, so Feather won't show this as an update: install it again from the source to get these changes.\n\nInstall: sign it in Feather with the same certificate as your installed Nuvio and install it over the existing app (don't delete the old one).\n",
+          "localizedDescription": "What's new in this build:\n• Test build: records how long each step of opening a title takes, in Settings > Advanced > Debug Logs.\n• New settings to turn off Home loading ahead, or allow it only on Wi-Fi (Settings > Layout > Performance).\n\nSame version number as before, so Feather won't show this as an update: install it again from the source to get these changes.\n\nInstall: sign it in Feather with the same certificate as your installed Nuvio and install it over the existing app (don't delete the old one).\n",
           "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-1.1.0-beta.4-162/Nuvio-IMDb-1.1.0-beta.4-162.ipa",
-          "size": 82553281,
-          "sha256": "0afbc77786e08852ea9f14091ce91cb731d610e7cb4d9d452400bba2fb240acb",
+          "size": 82559577,
+          "sha256": "0c109b9322190e75b0b6cf8652ecdcd04ac3784bebfbd7514cda2417a9dadf2b",
           "minOSVersion": "16.1"
         },
         {
