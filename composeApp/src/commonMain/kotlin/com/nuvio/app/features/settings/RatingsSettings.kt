@@ -2,6 +2,7 @@ package com.nuvio.app.features.settings
 
 import androidx.compose.runtime.Composable
 import com.nuvio.app.core.ui.Chip
+import com.nuvio.app.features.details.EpisodeRatingSource
 import com.nuvio.app.features.details.EpisodeRatingsVisibility
 import com.nuvio.app.features.details.MetaScreenSettingsRepository
 import com.nuvio.app.features.details.MetaScreenSettingsUiState
@@ -11,6 +12,11 @@ import nuvio.composeapp.generated.resources.layout_episode_ratings_sub
 import nuvio.composeapp.generated.resources.layout_overall_ratings
 import nuvio.composeapp.generated.resources.layout_overall_ratings_sub_off
 import nuvio.composeapp.generated.resources.layout_overall_ratings_sub_on
+import nuvio.composeapp.generated.resources.layout_episode_rating_source
+import nuvio.composeapp.generated.resources.layout_episode_rating_source_both
+import nuvio.composeapp.generated.resources.layout_episode_rating_source_imdb
+import nuvio.composeapp.generated.resources.layout_episode_rating_source_sub
+import nuvio.composeapp.generated.resources.layout_episode_rating_source_tmdb
 import nuvio.composeapp.generated.resources.layout_rating_map
 import nuvio.composeapp.generated.resources.layout_rating_map_sub
 import nuvio.composeapp.generated.resources.layout_ratings_hide
@@ -50,6 +56,26 @@ internal fun RatingsSettings(
                 ),
                 selected = uiState.episodeRatingsVisibility == visibility,
                 onClick = { MetaScreenSettingsRepository.setEpisodeRatingsVisibility(visibility) },
+            )
+        }
+    }
+    SettingsGroupDivider(isTablet = isTablet)
+    SettingsChipRow(
+        title = stringResource(Res.string.layout_episode_rating_source),
+        description = stringResource(Res.string.layout_episode_rating_source_sub),
+        isTablet = isTablet,
+    ) {
+        EpisodeRatingSource.entries.forEach { source ->
+            Chip(
+                label = stringResource(
+                    when (source) {
+                        EpisodeRatingSource.BOTH -> Res.string.layout_episode_rating_source_both
+                        EpisodeRatingSource.IMDB -> Res.string.layout_episode_rating_source_imdb
+                        EpisodeRatingSource.TMDB -> Res.string.layout_episode_rating_source_tmdb
+                    },
+                ),
+                selected = uiState.episodeRatingSource == source,
+                onClick = { MetaScreenSettingsRepository.setEpisodeRatingSource(source) },
             )
         }
     }

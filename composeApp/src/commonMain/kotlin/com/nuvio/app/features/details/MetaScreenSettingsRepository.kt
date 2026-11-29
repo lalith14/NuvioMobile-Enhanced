@@ -54,6 +54,7 @@ data class MetaScreenSettingsUiState(
     val posterTransitionEnabled: Boolean = false,
     val showOverallRatings: Boolean = true,
     val episodeRatingsVisibility: EpisodeRatingsVisibility = EpisodeRatingsVisibility.SHOW_ALL,
+    val episodeRatingSource: EpisodeRatingSource = EpisodeRatingSource.BOTH,
     val showRatingMap: Boolean = true,
 )
 
@@ -145,6 +146,8 @@ private data class StoredMetaScreenSettingsPayload(
     val showOverallRatings: Boolean = true,
     @SerialName("episode_ratings_visibility")
     val episodeRatingsVisibility: String = EpisodeRatingsVisibility.SHOW_ALL.name,
+    @SerialName("episode_rating_source")
+    val episodeRatingSource: String = EpisodeRatingSource.BOTH.name,
     @SerialName("show_rating_map")
     val showRatingMap: Boolean = true,
 )
@@ -234,6 +237,7 @@ object MetaScreenSettingsRepository {
     private var blurUnwatchedEpisodes: Boolean = false
     private var showOverallRatings: Boolean = true
     private var episodeRatingsVisibility: EpisodeRatingsVisibility = EpisodeRatingsVisibility.SHOW_ALL
+    private var episodeRatingSource: EpisodeRatingSource = EpisodeRatingSource.BOTH
     private var showRatingMap: Boolean = true
     private var posterTransitionEnabled: Boolean = false
     private fun localizedString(resource: StringResource): String = runBlocking { getString(resource) }
@@ -264,6 +268,7 @@ object MetaScreenSettingsRepository {
                 posterTransitionEnabled = parsed.posterTransitionEnabled
                 showOverallRatings = parsed.showOverallRatings
                 episodeRatingsVisibility = EpisodeRatingsVisibility.parse(parsed.episodeRatingsVisibility)
+                episodeRatingSource = EpisodeRatingSource.parse(parsed.episodeRatingSource)
                 showRatingMap = parsed.showRatingMap
                 preferences = parsed.items.mapNotNull { item ->
                     val key = runCatching { MetaScreenSectionKey.valueOf(item.key) }.getOrNull() ?: return@mapNotNull null
@@ -291,6 +296,7 @@ object MetaScreenSettingsRepository {
         posterTransitionEnabled = false
         showOverallRatings = true
         episodeRatingsVisibility = EpisodeRatingsVisibility.SHOW_ALL
+        episodeRatingSource = EpisodeRatingSource.BOTH
         showRatingMap = true
         _uiState.value = MetaScreenSettingsUiState()
         ensureLoaded()
@@ -382,6 +388,14 @@ object MetaScreenSettingsRepository {
         persist()
     }
 
+    fun setEpisodeRatingSource(source: EpisodeRatingSource) {
+        ensureLoaded()
+        if (episodeRatingSource == source) return
+        episodeRatingSource = source
+        publish()
+        persist()
+    }
+
     fun setShowRatingMap(enabled: Boolean) {
         ensureLoaded()
         if (showRatingMap == enabled) return
@@ -424,6 +438,7 @@ object MetaScreenSettingsRepository {
         posterTransitionEnabled = false
         showOverallRatings = true
         episodeRatingsVisibility = EpisodeRatingsVisibility.SHOW_ALL
+        episodeRatingSource = EpisodeRatingSource.BOTH
         showRatingMap = true
         _uiState.value = MetaScreenSettingsUiState()
     }
@@ -442,6 +457,7 @@ object MetaScreenSettingsRepository {
         posterTransitionEnabled: Boolean = false,
         showOverallRatings: Boolean = true,
         episodeRatingsVisibility: EpisodeRatingsVisibility = EpisodeRatingsVisibility.SHOW_ALL,
+        episodeRatingSource: EpisodeRatingSource = EpisodeRatingSource.BOTH,
         showRatingMap: Boolean = true,
     ) {
         ensureLoaded()
@@ -459,6 +475,7 @@ object MetaScreenSettingsRepository {
         this.posterTransitionEnabled = posterTransitionEnabled
         this.showOverallRatings = showOverallRatings
         this.episodeRatingsVisibility = episodeRatingsVisibility
+        this.episodeRatingSource = episodeRatingSource
         this.showRatingMap = showRatingMap
         preferences = items.associate { item ->
             item.key to StoredMetaScreenSectionPreference(
@@ -493,6 +510,7 @@ object MetaScreenSettingsRepository {
         posterTransitionEnabled = false
         showOverallRatings = true
         episodeRatingsVisibility = EpisodeRatingsVisibility.SHOW_ALL
+        episodeRatingSource = EpisodeRatingSource.BOTH
         showRatingMap = true
         normalizePreferences()
         publish()
@@ -569,6 +587,7 @@ object MetaScreenSettingsRepository {
             posterTransitionEnabled = posterTransitionEnabled,
             showOverallRatings = showOverallRatings,
             episodeRatingsVisibility = episodeRatingsVisibility,
+            episodeRatingSource = episodeRatingSource,
             showRatingMap = showRatingMap,
         )
     }
@@ -590,6 +609,7 @@ object MetaScreenSettingsRepository {
                     posterTransitionEnabled = posterTransitionEnabled,
                     showOverallRatings = showOverallRatings,
                     episodeRatingsVisibility = episodeRatingsVisibility.name,
+                    episodeRatingSource = episodeRatingSource.name,
                     showRatingMap = showRatingMap,
                 ),
             ),

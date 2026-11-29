@@ -86,7 +86,9 @@ import com.nuvio.app.features.tracking.TrackingRatingTarget
 import com.nuvio.app.core.ui.nuvioHorizontalScrollBleed
 import com.nuvio.app.core.ui.posterCardClickable
 import com.nuvio.app.features.details.MetaDetails
+import com.nuvio.app.features.details.EpisodeRatingSource
 import com.nuvio.app.features.details.EpisodeRatingsVisibility
+import com.nuvio.app.features.details.MetaScreenSettingsRepository
 import com.nuvio.app.features.details.MetaEpisodeCardStyle
 import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.details.SeasonViewMode
@@ -972,11 +974,12 @@ private fun EpisodeHorizontalCard(
 ) {
     val cardShape = RoundedCornerShape(metrics.cornerRadius)
     val showsRating = episodeRatingsVisibility.showRating(isWatched)
-    val tmdbRatingLabel = remember(tmdbRating, showsRating) {
-        tmdbRating?.takeIf { it > 0.0 && showsRating }?.let(::formatEpisodeRating)
+    val ratingSource = rememberEpisodeRatingSource()
+    val tmdbRatingLabel = remember(tmdbRating, showsRating, ratingSource) {
+        tmdbRating?.takeIf { it > 0.0 && showsRating && ratingSource.showsTmdb }?.let(::formatEpisodeRating)
     }
-    val imdbRatingLabel = remember(imdbRating, showsRating) {
-        imdbRating?.takeIf { it > 0.0 && showsRating }?.let(::formatEpisodeRating)
+    val imdbRatingLabel = remember(imdbRating, showsRating, ratingSource) {
+        imdbRating?.takeIf { it > 0.0 && showsRating && ratingSource.showsImdb }?.let(::formatEpisodeRating)
     }
     val hasAnyRating = tmdbRatingLabel != null || imdbRatingLabel != null || userRating != null
     val formattedDate = remember(video.released) { video.released?.let { formatCompactReleaseDate(it) } }
@@ -1542,11 +1545,12 @@ private fun EpisodeListCard(
     val cornerRadius = rememberPosterCardStyleUiState().cornerRadiusDp.dp
     val cardShape = RoundedCornerShape(cornerRadius)
     val showsRating = episodeRatingsVisibility.showRating(isWatched)
-    val tmdbRatingLabel = remember(tmdbRating, showsRating) {
-        tmdbRating?.takeIf { it > 0.0 && showsRating }?.let(::formatEpisodeRating)
+    val ratingSource = rememberEpisodeRatingSource()
+    val tmdbRatingLabel = remember(tmdbRating, showsRating, ratingSource) {
+        tmdbRating?.takeIf { it > 0.0 && showsRating && ratingSource.showsTmdb }?.let(::formatEpisodeRating)
     }
-    val imdbRatingLabel = remember(imdbRating, showsRating) {
-        imdbRating?.takeIf { it > 0.0 && showsRating }?.let(::formatEpisodeRating)
+    val imdbRatingLabel = remember(imdbRating, showsRating, ratingSource) {
+        imdbRating?.takeIf { it > 0.0 && showsRating && ratingSource.showsImdb }?.let(::formatEpisodeRating)
     }
     val hasAnyRating = tmdbRatingLabel != null || imdbRatingLabel != null || userRating != null
     val formattedDate = remember(video.released) { video.released?.let { formatReleaseDateForDisplay(it) } }
@@ -1913,4 +1917,10 @@ private fun rememberEpisodeImageState(thumbnail: String?, fallbackImage: String?
     return EpisodeImageState(url) {
         if (primary != null && url == primary && fallback != null && fallback != primary) primaryFailed = true
     }
+}
+
+@Composable
+private fun rememberEpisodeRatingSource(): EpisodeRatingSource {
+    val settings by MetaScreenSettingsRepository.uiState.collectAsStateWithLifecycle()
+    return settings.episodeRatingSource
 }
