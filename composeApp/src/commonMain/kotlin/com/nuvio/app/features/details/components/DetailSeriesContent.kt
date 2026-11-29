@@ -1498,7 +1498,8 @@ private fun TmdbEpisodeRatingBadge(
             Image(
                 painter = painterResource(if (isImdb) Res.drawable.rating_imdb else Res.drawable.rating_tmdb),
                 contentDescription = stringResource(if (isImdb) Res.string.source_imdb else Res.string.source_tmdb),
-                modifier = Modifier.size(logoSize),
+                // The IMDb logo is about 2:1, so a square box shrinks it to half height.
+                modifier = if (isImdb) Modifier.size(width = logoSize * 2, height = logoSize) else Modifier.size(logoSize),
                 contentScale = ContentScale.Fit,
             )
         }
