@@ -121,11 +121,11 @@
         {
           "version": "1.1.0-beta.4",
           "buildVersion": "162",
-          "date": "2026-11-30T06:43:28Z",
-          "localizedDescription": "TEST BUILD: a quick build for checking a fix. It installs as a separate app called \"Nuvio TEST\", next to your normal Nuvio, which isn't touched. It runs a little slower than normal builds.\n\nWhat's new in this build:\n• Opening a title now shows its backdrop right away while the page loads, instead of a stretched poster\n• Smaller download: removed a 16 MB subtitle font the iPhone already has\n• Opening a title should show its poster instead of a black screen; a double tap no longer opens it twice\n\nInstall: in Feather, open \"Nuvio TEST\" in the source, sign it with your certificate and install. It has its own settings, so sign in to your Nuvio account in it to bring your addons over. Delete it whenever you like; a newer TEST build installs over it.\n",
-          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-test-1.1.0-beta.4-162-814ceb7/Nuvio-IMDb-1.1.0-beta.4-162-test.ipa",
-          "size": 102003586,
-          "sha256": "448e029c50221fa38e388fc161bdf7698f043b6bd7f1c0856fdc3002a60832ad",
+          "date": "2026-11-30T13:56:12Z",
+          "localizedDescription": "TEST BUILD: a quick build for checking a fix. It installs as a separate app called \"Nuvio TEST\", next to your normal Nuvio, which isn't touched. It runs a little slower than normal builds.\n\nWhat's new in this build:\n• Titles open faster and the loading screen now matches the page, so nothing jumps when it loads\n• New switches in Settings > Layout > Performance, including \"On mobile data, only essentials\"\n• Opening a title now shows its backdrop right away while the page loads, instead of a stretched poster\n• Smaller download: removed a 16 MB subtitle font the iPhone already has\n• Opening a title should show its poster instead of a black screen; a double tap no longer opens it twice\n\nInstall: in Feather, open \"Nuvio TEST\" in the source, sign it with your certificate and install. It has its own settings, so sign in to your Nuvio account in it to bring your addons over. Delete it whenever you like; a newer TEST build installs over it.\n",
+          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-test-1.1.0-beta.4-162-c91084f/Nuvio-IMDb-1.1.0-beta.4-162-test.ipa",
+          "size": 102015641,
+          "sha256": "4c311e6599a16e09ab59086898d32caec41e54c4fbf7189888946b81febbf70f",
           "minOSVersion": "16.1"
         }
       ],
