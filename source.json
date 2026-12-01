@@ -121,11 +121,11 @@
         {
           "version": "1.1.0-beta.4",
           "buildVersion": "162",
-          "date": "2026-12-01T14:33:01Z",
-          "localizedDescription": "TEST BUILD: a quick build for checking a fix. It installs as a separate app called \"Nuvio TEST\", next to your normal Nuvio, which isn't touched. It runs a little slower than normal builds.\n\nWhat's new in this build:\n• Titles now open with the poster gliding from the card to the page, and back again, like Vyse\n\nInstall: in Feather, open \"Nuvio TEST\" in the source, sign it with your certificate and install. It has its own settings, so sign in to your Nuvio account in it to bring your addons over. Delete it whenever you like; a newer TEST build installs over it.\n",
-          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-test-1.1.0-beta.4-162-800ca87/Nuvio-IMDb-1.1.0-beta.4-162-test.ipa",
-          "size": 102087806,
-          "sha256": "155f567a347a6f7f5d2dd472f18dc939ed3d75ffd985afc5825aa5ae88661965",
+          "date": "2026-12-01T19:50:35Z",
+          "localizedDescription": "TEST BUILD: a quick build for checking a fix. It installs as a separate app called \"Nuvio TEST\", next to your normal Nuvio, which isn't touched. It runs a little slower than normal builds.\n\nWhat's new in this build:\n• Customise Home in Settings (rows, order, shows that shape your picks, Not interested, genres, languages, services, refresh rate). Streaming service pages now have many more rows and a See all grid with filters. Home rows are always posters.\n• New \"For You\" Home: Top 10 today, Because you watched, Picked for you, genre rows in the order you like them, a row in your second audio language, and every streaming service worldwide. Turn it off in Settings > Layout > Performance to get your addon rows back.\n• Smoother poster glide, without seeing the poster twice\n• Titles now open with the poster gliding from the card to the page, and back again, like Vyse\n\nInstall: in Feather, open \"Nuvio TEST\" in the source, sign it with your certificate and install. It has its own settings, so sign in to your Nuvio account in it to bring your addons over. Delete it whenever you like; a newer TEST build installs over it.\n",
+          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-test-1.1.0-beta.4-162-acd79db/Nuvio-IMDb-1.1.0-beta.4-162-test.ipa",
+          "size": 102549040,
+          "sha256": "3f926f6f32a3c01a0c6c03b6ffec68c63267c7f6751d48b9b53bda14aecb32da",
           "minOSVersion": "16.1"
         }
       ],
