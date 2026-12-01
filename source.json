@@ -23,10 +23,10 @@
           "version": "1.1.0-beta.4",
           "buildVersion": "162",
           "date": "2026-11-29T17:19:43Z",
-          "localizedDescription": "What's new in this build:\n• Fixed the details page sometimes going black and loading again\n• On Wi-Fi, titles on screen are prepared ahead so their page opens with the picture already there\n• Settings > Layout > Performance now has just three switches\n• Titles open faster and the loading screen now matches the page, so nothing jumps when it loads\n• New switches in Settings > Layout > Performance, including \"On mobile data, only essentials\"\n• Opening a title now shows its backdrop right away while the page loads, instead of a stretched poster\n• Smaller download: removed a 16 MB subtitle font the iPhone already has\n• Opening a title should show its poster instead of a black screen; a double tap no longer opens it twice\n\nSame version number as before, so Feather won't show this as an update: install it again from the source to get these changes.\n\nInstall: sign it in Feather with the same certificate as your installed Nuvio and install it over the existing app (don't delete the old one).\n",
+          "localizedDescription": "What's new in this build:\n• Poster style page: the logo fades in instead of switching from text, the background is less blurred, and the rest of the page fades in\n• New poster style details page: titles open straight away with their poster, like Vyse (Settings > Layout > Performance)\n\nSame version number as before, so Feather won't show this as an update: install it again from the source to get these changes.\n\nInstall: sign it in Feather with the same certificate as your installed Nuvio and install it over the existing app (don't delete the old one).\n",
           "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-1.1.0-beta.4-162/Nuvio-IMDb-1.1.0-beta.4-162.ipa",
-          "size": 68976183,
-          "sha256": "2f62300db680b39e478827801671896d598e84adaf67e09d33d09864fd8d6c68",
+          "size": 69008318,
+          "sha256": "90228368fd40553e21953879e57408e7bd28007dd5fde803cdd47f37d1ea71cc",
           "minOSVersion": "16.1"
         },
         {
