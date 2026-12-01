@@ -121,11 +121,11 @@
         {
           "version": "1.1.0-beta.4",
           "buildVersion": "162",
-          "date": "2026-12-01T09:10:18Z",
-          "localizedDescription": "TEST BUILD: a quick build for checking a fix. It installs as a separate app called \"Nuvio TEST\", next to your normal Nuvio, which isn't touched. It runs a little slower than normal builds.\n\nWhat's new in this build:\n• New poster style details page: titles open straight away with their poster, like Vyse (Settings > Layout > Performance)\n\nInstall: in Feather, open \"Nuvio TEST\" in the source, sign it with your certificate and install. It has its own settings, so sign in to your Nuvio account in it to bring your addons over. Delete it whenever you like; a newer TEST build installs over it.\n",
-          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-test-1.1.0-beta.4-162-ccef430/Nuvio-IMDb-1.1.0-beta.4-162-test.ipa",
-          "size": 102049791,
-          "sha256": "314d7687cde7822761f22df29ea78f215ff2ac5b3b16d56cac4c6e7303a4e471",
+          "date": "2026-12-01T14:33:01Z",
+          "localizedDescription": "TEST BUILD: a quick build for checking a fix. It installs as a separate app called \"Nuvio TEST\", next to your normal Nuvio, which isn't touched. It runs a little slower than normal builds.\n\nWhat's new in this build:\n• Titles now open with the poster gliding from the card to the page, and back again, like Vyse\n\nInstall: in Feather, open \"Nuvio TEST\" in the source, sign it with your certificate and install. It has its own settings, so sign in to your Nuvio account in it to bring your addons over. Delete it whenever you like; a newer TEST build installs over it.\n",
+          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-test-1.1.0-beta.4-162-800ca87/Nuvio-IMDb-1.1.0-beta.4-162-test.ipa",
+          "size": 102087806,
+          "sha256": "155f567a347a6f7f5d2dd472f18dc939ed3d75ffd985afc5825aa5ae88661965",
           "minOSVersion": "16.1"
         }
       ],
