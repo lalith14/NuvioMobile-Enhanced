@@ -129,13 +129,13 @@
       "category": "entertainment",
       "versions": [
         {
-          "version": "1.1.0-beta.4",
-          "buildVersion": "162",
-          "date": "2026-12-02T11:07:16Z",
-          "localizedDescription": "TEST BUILD: a quick build for checking a fix. It installs as a separate app called \"Nuvio TEST\", next to your normal Nuvio, which isn't touched. It runs a little slower than normal builds.\n\nWhat's new in this build:\n• Rebuilt with no visible changes\n\nInstall: in Feather, open \"Nuvio TEST\" in the source, sign it with your certificate and install. It has its own settings, so sign in to your Nuvio account in it to bring your addons over. Delete it whenever you like; a newer TEST build installs over it.\n",
-          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-test-1.1.0-beta.4-162-31b5d0c/Nuvio-IMDb-1.1.0-beta.4-162-test.ipa",
-          "size": 102884385,
-          "sha256": "d3a7e733c271916b37f49ff3d3f46a54fae4351047fbe8daa4002dfab1b35e96",
+          "version": "1.1.0-beta.5",
+          "buildVersion": "163",
+          "date": "2026-12-05T13:46:28Z",
+          "localizedDescription": "TEST BUILD: a quick build for checking a fix. It installs as a separate app called \"Nuvio TEST\", next to your normal Nuvio, which isn't touched. It runs a little slower than normal builds.\n\nWhat's new in this build:\n• The title page now shows the whole poster across the screen, Apple TV style, with the title turning into the logo.\n• Pick BetterPosters in Settings > Enhanced > Posters for posters with trending tags, rating and genre.\n\nInstall: in Feather, open \"Nuvio TEST\" in the source, sign it with your certificate and install. It has its own settings, so sign in to your Nuvio account in it to bring your addons over. Delete it whenever you like; a newer TEST build installs over it.\n",
+          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-test-1.1.0-beta.5-163-9ef1a4a/Nuvio-IMDb-1.1.0-beta.5-163-test.ipa",
+          "size": 104228516,
+          "sha256": "9b1a48495a5aa9d9f5b2d658ca2503cd532e2d4203078cc82209d45314ff9c75",
           "minOSVersion": "16.1"
         }
       ],
