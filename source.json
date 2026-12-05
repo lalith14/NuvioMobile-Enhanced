@@ -131,11 +131,11 @@
         {
           "version": "1.1.0-beta.5",
           "buildVersion": "163",
-          "date": "2026-12-05T15:14:33Z",
-          "localizedDescription": "TEST BUILD: a quick build for checking a fix. It installs as a separate app called \"Nuvio TEST\", next to your normal Nuvio, which isn't touched. It runs a little slower than normal builds.\n\nWhat's new in this build:\n• Paste your BetterPosters (btttr.cc) manifest link in Settings > Enhanced > Posters to use your own poster look.\n• The title page now shows the whole poster across the screen, Apple TV style, with the title turning into the logo.\n• Pick BetterPosters in Settings > Enhanced > Posters for posters with trending tags, rating and genre.\n\nInstall: in Feather, open \"Nuvio TEST\" in the source, sign it with your certificate and install. It has its own settings, so sign in to your Nuvio account in it to bring your addons over. Delete it whenever you like; a newer TEST build installs over it.\n",
-          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-test-1.1.0-beta.5-163-ee0a506/Nuvio-IMDb-1.1.0-beta.5-163-test.ipa",
-          "size": 104270262,
-          "sha256": "2a6abe9a5b5985444e55cd6389487f5cdc8cb2e3f7286b75005149c25716bfb0",
+          "date": "2026-12-05T16:31:40Z",
+          "localizedDescription": "TEST BUILD: a quick build for checking a fix. It installs as a separate app called \"Nuvio TEST\", next to your normal Nuvio, which isn't touched. It runs a little slower than normal builds.\n\nWhat's new in this build:\n• The title page now shows the poster you tapped, full width and sharp, with its own title.\n• Paste your BetterPosters (btttr.cc) manifest link in Settings > Enhanced > Posters to use your own poster look.\n• The title page now shows the whole poster across the screen, Apple TV style, with the title turning into the logo.\n• Pick BetterPosters in Settings > Enhanced > Posters for posters with trending tags, rating and genre.\n\nInstall: in Feather, open \"Nuvio TEST\" in the source, sign it with your certificate and install. It has its own settings, so sign in to your Nuvio account in it to bring your addons over. Delete it whenever you like; a newer TEST build installs over it.\n",
+          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-test-1.1.0-beta.5-163-84de681/Nuvio-IMDb-1.1.0-beta.5-163-test.ipa",
+          "size": 104202868,
+          "sha256": "aabe5c9b3d09fcd20663b5aa0dfde2b9c02bdad4ccf764b2bc9f571971bb2fc0",
           "minOSVersion": "16.1"
         }
       ],
