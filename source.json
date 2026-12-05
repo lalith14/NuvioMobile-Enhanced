@@ -22,11 +22,11 @@
         {
           "version": "1.1.0-beta.5",
           "buildVersion": "163",
-          "date": "2026-12-05T11:44:37Z",
-          "localizedDescription": "What's new in this build:\n• Updated to Nuvio Enhanced 1.1.0-beta.5 (luqmanfadlli's newest release)\n\nInstall: sign it in Feather with the same certificate as your installed Nuvio and install it over the existing app (don't delete the old one).\n",
+          "date": "2026-12-05T19:29:00Z",
+          "localizedDescription": "What's new in this build:\n• The title page now shows the poster you tapped, full width and sharp, with its own title.\n• Paste your BetterPosters (btttr.cc) manifest link in Settings > Enhanced > Posters to use your own poster look.\n• The title page now shows the whole poster across the screen, Apple TV style, with the title turning into the logo.\n• Pick BetterPosters in Settings > Enhanced > Posters for posters with trending tags, rating and genre.\n\nSame version number as before, so Feather won't show this as an update: install it again from the source to get these changes.\n\nInstall: sign it in Feather with the same certificate as your installed Nuvio and install it over the existing app (don't delete the old one).\n",
           "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-1.1.0-beta.5-163/Nuvio-IMDb-1.1.0-beta.5-163.ipa",
-          "size": 70556752,
-          "sha256": "5cf92ea4fc7cc89aee1405e30116772cd73bd268610e02fb3bf8aaf43cfaf280",
+          "size": 70540268,
+          "sha256": "c28fb6be1a8dc2cf342ac83eb92b5a137df79d0e946b7ab8ad01fe463f482df5",
           "minOSVersion": "16.1"
         },
         {
