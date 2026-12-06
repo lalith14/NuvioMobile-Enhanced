@@ -131,11 +131,11 @@
         {
           "version": "1.1.0-beta.5",
           "buildVersion": "163",
-          "date": "2026-12-06T05:19:18Z",
+          "date": "2026-12-06T07:47:36Z",
           "localizedDescription": "TEST BUILD: a quick build for checking a fix. It installs as a separate app called \"Nuvio TEST\", next to your normal Nuvio, which isn't touched. It runs a little slower than normal builds.\n\nWhat's new in this build:\n• Opening a title now flies the actual poster picture, so it's sharper and nothing on top of the card comes along.\n\nInstall: in Feather, open \"Nuvio TEST\" in the source, sign it with your certificate and install. It has its own settings, so sign in to your Nuvio account in it to bring your addons over. Delete it whenever you like; a newer TEST build installs over it.\n",
-          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-test-1.1.0-beta.5-163-383d916/Nuvio-IMDb-1.1.0-beta.5-163-test.ipa",
-          "size": 104196846,
-          "sha256": "e74393c58ddfdd11d27cbaac87a83ea6ff7df723006e37958f67d6ecdc84f5cb",
+          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-test-1.1.0-beta.5-163-25158fb/Nuvio-IMDb-1.1.0-beta.5-163-test.ipa",
+          "size": 104187213,
+          "sha256": "defad454f4833eebcd55a90f49739afcbcda0666e263f4b66137ad4e2cf96e89",
           "minOSVersion": "16.1"
         }
       ],
