@@ -131,11 +131,11 @@
         {
           "version": "1.1.0-beta.5",
           "buildVersion": "163",
-          "date": "2026-12-06T11:02:52Z",
+          "date": "2026-12-06T22:53:37Z",
           "localizedDescription": "TEST BUILD: a quick build for checking a fix. It installs as a separate app called \"Nuvio TEST\", next to your normal Nuvio, which isn't touched. It runs a little slower than normal builds.\n\nWhat's new in this build:\n• Seek-bar previews now cover the whole movie on Wi-Fi, like Netflix, in a bigger, smoother preview.\n• Opening a title now flies the actual poster picture, so it's sharper and nothing on top of the card comes along.\n\nInstall: in Feather, open \"Nuvio TEST\" in the source, sign it with your certificate and install. It has its own settings, so sign in to your Nuvio account in it to bring your addons over. Delete it whenever you like; a newer TEST build installs over it.\n",
-          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-test-1.1.0-beta.5-163-b589c8b/Nuvio-IMDb-1.1.0-beta.5-163-test.ipa",
-          "size": 104246570,
-          "sha256": "e32349ffbd2c0093e18354b8e99982bdd6d104573047431851b63ae5958c0777",
+          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-test-1.1.0-beta.5-163-abeb076/Nuvio-IMDb-1.1.0-beta.5-163-test.ipa",
+          "size": 104276124,
+          "sha256": "fcf54dbe67fd8c5e22ab617a4edf616e55099647c3e1f93d3e406b50913e92c4",
           "minOSVersion": "16.1"
         }
       ],
