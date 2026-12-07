@@ -53,7 +53,7 @@ object InAppLogger {
     fun error(tag: String, message: String) = log(InAppLogLevel.Error, tag, message)
 
     fun log(level: InAppLogLevel, tag: String, message: String) {
-        val fullMessage = message.trim()
+        val fullMessage = hideSecrets(message.trim())
         if (fullMessage.isEmpty()) return
         val trimmedMessage = if (fullMessage.length <= MAX_LOG_MESSAGE_CHARS) {
             fullMessage
@@ -105,6 +105,33 @@ object InAppLogger {
             }
         }
         log(normalizedLevel, tag, message)
+    }
+
+    /**
+     * Fork: hides keys before a line is stored, so copied logs can be shared safely: debrid API keys
+     * in addon links (Torrentio "torbox=…", "/resolve/torbox/<key>/"), any UUID (TorBox keys,
+     * personal addon ids), long settings codes in links (Comet/OpenSubtitles configs hold API keys,
+     * playback tokens), "apikey=/token=" style parameters and Bearer tokens. Server names, file names
+     * and torrent hashes stay visible for debugging.
+     */
+    fun hideSecrets(text: String): String {
+        if (text.isEmpty()) return text
+        var out = text
+        for ((pattern, replacement) in secretPatterns) out = pattern.replace(out, replacement)
+        return out
+    }
+
+    // Lazy so it exists even if something logs while this object is still being set up.
+    private val secretPatterns: List<Pair<Regex, String>> by lazy {
+        listOf(
+            // No word boundary: Torrentio writes "…%7Ctorbox=<key>/manifest.json".
+            Regex("(?i)(torbox|realdebrid|alldebrid|premiumize|debridlink|offcloud|putio|easydebrid)=([^|%/\\s&\"]+)") to "$1=[hidden]",
+            Regex("(?i)/resolve/(torbox|realdebrid|alldebrid|premiumize|debridlink|offcloud|putio|easydebrid)/([^/\\s\"]+)") to "/resolve/$1/[hidden]",
+            Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}") to "[hidden-id]",
+            Regex("/[A-Za-z0-9_\\-]{48,}(?:%3D|=){0,2}(?=[/?#\\s…\"]|$)") to "/[hidden]",
+            Regex("(?i)([?&](?:api_?key|apikey|token|access_token|auth|password|key)=)[^&\\s\"]+") to "$1[hidden]",
+            Regex("(?i)(bearer\\s+)[A-Za-z0-9._\\-]+") to "$1[hidden]",
+        )
     }
 
     fun redactUrl(url: String?, maxLength: Int = 180): String {
