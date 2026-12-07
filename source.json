@@ -22,11 +22,11 @@
         {
           "version": "1.1.0-beta.5",
           "buildVersion": "163",
-          "date": "2026-12-05T19:29:00Z",
-          "localizedDescription": "What's new in this build:\n• The title page now shows the poster you tapped, full width and sharp, with its own title.\n• Paste your BetterPosters (btttr.cc) manifest link in Settings > Enhanced > Posters to use your own poster look.\n• The title page now shows the whole poster across the screen, Apple TV style, with the title turning into the logo.\n• Pick BetterPosters in Settings > Enhanced > Posters for posters with trending tags, rating and genre.\n\nSame version number as before, so Feather won't show this as an update: install it again from the source to get these changes.\n\nInstall: sign it in Feather with the same certificate as your installed Nuvio and install it over the existing app (don't delete the old one).\n",
+          "date": "2026-12-07T21:03:38Z",
+          "localizedDescription": "What's new in this build:\n• Seek bar: slide your finger up while dragging to open a filmstrip of the scenes around you (5 pictures sideways, 3 upright).\n• Seek-bar pictures are 4-6x faster: they go straight to TorBox instead of through Torrentio/Comet every time, and download only what they need.\n• Seek-bar pictures are made on the phone's video chip, with fewer at once for 4K/HDR, slowing down when the phone is warm and pausing in Low Power Mode or below 20% battery.\n• While you drag, the -10 / pause / +10 buttons and the title fade away so the preview is clear; the nearest picture shows instantly and never one from far away.\n• Seek-bar pictures are kept on the phone while the app remembers the link; Settings > Enhanced has \"Seek-bar previews on mobile data\" (off by default).\n• Wi-Fi is now always treated as Wi-Fi (iOS sometimes called a home connection \"mobile\"); Low Data Mode still counts as mobile data.\n• Search no longer pops the keyboard back up when you come back from a title.\n• Debug Logs keep 10,000 lines and Copy copies all of them; new \"Detailed seek-bar logs\" switch in Settings > Enhanced.\n• Seek-bar previews now cover the whole movie on Wi-Fi, like Netflix, in a bigger, smoother preview.\n• Opening a title now flies the actual poster picture, so it's sharper and nothing on top of the card comes along.\n\nSame version number as before, so Feather won't show this as an update: install it again from the source to get these changes.\n\nInstall: sign it in Feather with the same certificate as your installed Nuvio and install it over the existing app (don't delete the old one).\n",
           "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-1.1.0-beta.5-163/Nuvio-IMDb-1.1.0-beta.5-163.ipa",
-          "size": 70540268,
-          "sha256": "c28fb6be1a8dc2cf342ac83eb92b5a137df79d0e946b7ab8ad01fe463f482df5",
+          "size": 70629328,
+          "sha256": "41a09e4adee1ff9b45401a9c5f4a4db3c302a259b412e37cd7e501aed02aeedc",
           "minOSVersion": "16.1"
         },
         {
