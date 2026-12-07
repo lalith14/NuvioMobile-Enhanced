@@ -72,6 +72,9 @@ private const val FineAroundS = 60
 /** Fork: with nothing to do, a picture-maker checks again this often, and hangs up after this long idle. */
 private const val IdlePollMs = 1_000L
 private const val IdleHangUpMs = 20_000L
+
+/** Fork: the video plays smoothly this long before the picture-makers start (heavy files stuttered at start). */
+private const val SettleBeforeStartMs = 10_000L
 private const val Tag = "Player/SeekPreview/Full"
 
 /**
@@ -132,6 +135,8 @@ internal class SeekPreviewFullSet(
     private val failedSeconds = HashSet<Int>()
     private var pictureMsTotal = 0L
     private val verbose: Boolean get() = SmoothnessMode.seekPreviewDebug
+    private var smoothSince: TimeSource.Monotonic.ValueTimeMark? = null
+    private var settled = false
 
     @Volatile
     var appActive = true
@@ -425,7 +430,34 @@ internal class SeekPreviewFullSet(
     }
 
     /** Why all picture-makers should wait right now, or null to carry on (warmth is in [workerLimit]). */
-    private fun pauseReason(): String? = if (isBuffering()) "the video is buffering" else blockedReason()
+    private fun pauseReason(): String? {
+        if (isBuffering()) {
+            if (!settled) smoothSince = null // the 10 s of smooth playback start again after buffering
+            return "the video is buffering"
+        }
+        return settleReason() ?: blockedReason()
+    }
+
+    /**
+     * Fork: at the start, wait until the video has played smoothly for 10 s, so the picture-makers
+     * don't compete with a heavy file (4K/HDR, TrueHD) while it starts (audio underruns were logged).
+     * Dragging the bar skips the wait: then you want pictures now.
+     */
+    private fun settleReason(): String? {
+        if (settled) return null
+        if (isScrubbing()) {
+            settled = true
+            InAppLogger.info(Tag, "starting early: you're dragging the bar")
+            return null
+        }
+        val since = smoothSince ?: TimeSource.Monotonic.markNow().also { smoothSince = it }
+        if (since.elapsedNow().inWholeMilliseconds >= SettleBeforeStartMs) {
+            settled = true
+            InAppLogger.info(Tag, "video played smoothly for ${SettleBeforeStartMs / 1000} s: starting the picture-makers")
+            return null
+        }
+        return "letting the video settle first"
+    }
 
     /** Reasons the picture-makers stay off for a while (not just a moment of buffering). */
     private fun blockedReason(): String? = when {
