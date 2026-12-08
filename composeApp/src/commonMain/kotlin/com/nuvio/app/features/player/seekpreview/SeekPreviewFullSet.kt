@@ -113,7 +113,7 @@ private const val TimeoutsBeforeSkipping = 2
 private const val FrameTimesFile = "frames.txt"
 
 /** Fork: bump when pictures come out differently, so old saved ones are made again. */
-private const val PictureStyle = "v2"
+private const val PictureStyle = "v3"
 
 /** Fork: "caught up" is logged at most this often. */
 private const val CaughtUpLogEveryMs = 60_000L

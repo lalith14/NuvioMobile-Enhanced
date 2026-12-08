@@ -39,6 +39,7 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
     private var dolbyCompatibility = -1
     private var dolbyColourLogged = false
     private var dolbyColourOff = false
+    private var hdrColourLogged = false
     /// Fork: "video chip" when frames come out of VideoToolbox, "software" otherwise (set on the first picture).
     private var decoderKind: String?
     private var hardwareDecoderTried = false
@@ -822,6 +823,16 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
         }
         // Fork: Dolby Vision 7/8 files often don't say they're HDR; their Dolby settings do.
         let dolbyTransfer = Self.dolbyTransfer(profile: dolbyVisionProfile, compatibility: dolbyCompatibility)
+        // Fork: HDR pictures straight from the 10-bit picture, with the wide HDR colours turned into
+        // normal colours and only the bright parts toned down (before they came out grey and dull).
+        var hdrTransfer = frame.pointee.color_trc
+        if hdrTransfer != AVCOL_TRC_SMPTE2084, hdrTransfer != AVCOL_TRC_ARIB_STD_B67 { hdrTransfer = dolbyTransfer }
+        if hdrTransfer == AVCOL_TRC_SMPTE2084 || hdrTransfer == AVCOL_TRC_ARIB_STD_B67,
+           let colour = hdrColourJpegData(
+               from: frame, width: Int(targetWidth), height: Int(targetHeight), hlg: hdrTransfer == AVCOL_TRC_ARIB_STD_B67
+           ) {
+            return colour
+        }
 
         guard let scaler = sws_getContext(
             sourceWidth,
@@ -904,6 +915,168 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
             }
         }
         return -1
+    }
+
+    /// Fork: BT.2020 -> BT.709 colours (linear light).
+    private static let wideToNormalMatrix: [Double] = [1.6605, -0.5876, -0.0728,
+                                                       -0.1246, 1.1329, -0.0083,
+                                                       -0.0182, -0.1006, 1.1187]
+
+    /// Fork: SDR-white-relative light (0-1) -> gamma byte, indexed by square root for dark detail.
+    private static let normalToGamma: [UInt8] = (0..<4096).map { index in
+        let root = Double(index) / 4095
+        return UInt8(min(255, max(0, (pow(root * root, 1 / 2.2) * 255).rounded())))
+    }
+
+    /// HLG signal (0-1) -> light (0-1 = 0-10000 nits, for a 1000-nit display), 4096 steps.
+    private static let hlgToLight: [Double] = (0..<4096).map { index in
+        let signal = Double(index) / 4095
+        let a = 0.17883277, b = 0.28466892, c = 0.55991073
+        let scene = signal <= 0.5 ? signal * signal / 3 : (exp((signal - c) / a) + b) / 12
+        return pow(scene, 1.2) * 0.1
+    }
+
+    /**
+     * Fork: how bright parts are toned down, per pixel by its brightest channel (so colours keep their
+     * saturation): unchanged up to 75% of normal white, then rolled off smoothly to white at the
+     * film's peak. Table over 0...peak (in units of normal white), giving the factor to multiply by.
+     */
+    private static func toneFactors(peak: Double) -> [Double] {
+        let knee = 0.75
+        return (0..<4096).map { index in
+            let x = max(1e-6, Double(index) / 4095 * peak)
+            if x <= knee { return 1 }
+            let y = knee + (1 - knee) * tanh((x - knee) / (1 - knee))
+            return y / x
+        }
+    }
+
+    /// Fork: one pixel of linear BT.709 light (units of normal white) -> BGRA bytes at [target].
+    @inline(__always)
+    private static func writeNormalPixel(
+        _ red: Double, _ green: Double, _ blue: Double,
+        tone: UnsafeBufferPointer<Double>, peak: Double,
+        gamma: UnsafeBufferPointer<UInt8>, out: UnsafeMutableBufferPointer<UInt8>, target: Int
+    ) -> (UInt8, UInt8, UInt8) {
+        let r = max(0, red), g = max(0, green), b = max(0, blue)
+        let brightest = max(r, g, b)
+        let factor = brightest <= 0.75 ? 1 : tone[min(4095, Int(brightest / peak * 4095))]
+        let rr = gamma[Int(min(1, r * factor).squareRoot() * 4095)]
+        let gg = gamma[Int(min(1, g * factor).squareRoot() * 4095)]
+        let bb = gamma[Int(min(1, b * factor).squareRoot() * 4095)]
+        out[target] = bb
+        out[target + 1] = gg
+        out[target + 2] = rr
+        return (rr, gg, bb)
+    }
+
+    /**
+     * Fork: a picture of an HDR10 / HLG frame in normal colours: Y'CbCr -> R'G'B' (BT.2020 or BT.709
+     * weights), PQ or HLG -> light, BT.2020 -> BT.709 colours, bright parts rolled off. Nil for
+     * pixel layouts other than NV12 / P010 (then the old way is used).
+     */
+    private func hdrColourJpegData(
+        from frame: UnsafeMutablePointer<AVFrame>, width: Int, height: Int, hlg: Bool
+    ) -> Data? {
+        let format = frame.pointee.format
+        let tenBit = format == AV_PIX_FMT_P010LE.rawValue
+        guard tenBit || format == AV_PIX_FMT_NV12.rawValue,
+              let lumaPlane = frame.pointee.data.0, let chromaPlane = frame.pointee.data.1 else { return nil }
+        let start = Date()
+        let narrowWeights = frame.pointee.colorspace == AVCOL_SPC_BT709
+        // BT.2020 (or BT.709) Y'CbCr -> R'G'B'.
+        let kr = narrowWeights ? 1.5748 : 1.4746
+        let kgb = narrowWeights ? 0.1873 : 0.16455
+        let kgr = narrowWeights ? 0.4681 : 0.57135
+        let kb = narrowWeights ? 1.8556 : 1.8814
+        let fullRange = frame.pointee.color_range == AVCOL_RANGE_JPEG
+        let maxCode = tenBit ? 1023.0 : 255.0
+        let lumaBlack = fullRange ? 0 : (tenBit ? 64.0 : 16.0)
+        let lumaRange = fullRange ? maxCode : (tenBit ? 876.0 : 219.0)
+        let chromaMid = tenBit ? 512.0 : 128.0
+        let chromaRange = fullRange ? maxCode : (tenBit ? 896.0 : 224.0)
+        let m = narrowWeights ? [1.0, 0, 0, 0, 1, 0, 0, 0, 1] : Self.wideToNormalMatrix
+        let peak = (hlg ? 1000.0 : 1000.0) / 203
+        let tone = Self.toneFactors(peak: peak)
+        let sourceWidth = Int(frame.pointee.width)
+        let sourceHeight = Int(frame.pointee.height)
+        let lumaStride = Int(frame.pointee.linesize.0)
+        let chromaStride = Int(frame.pointee.linesize.1)
+        let bytesPerRow = width * 4
+        var pixels = [UInt8](repeating: 255, count: bytesPerRow * height)
+        var colourSum = 0
+        var colourSamples = 0
+        let toLight = hlg ? Self.hlgToLight : Self.pqToLight
+        toLight.withUnsafeBufferPointer { curve in
+            tone.withUnsafeBufferPointer { toneTable in
+                Self.normalToGamma.withUnsafeBufferPointer { gamma in
+                    pixels.withUnsafeMutableBufferPointer { out in
+                        for row in 0..<height {
+                            let sy = min(sourceHeight - 1, row * sourceHeight / height)
+                            let lumaRow = UnsafeRawPointer(lumaPlane + sy * lumaStride)
+                            let chromaRow = UnsafeRawPointer(chromaPlane + (sy / 2) * chromaStride)
+                            for column in 0..<width {
+                                let sx = min(sourceWidth - 1, column * sourceWidth / width)
+                                let yv: Double, uv: Double, vv: Double
+                                if tenBit {
+                                    yv = Double(lumaRow.load(fromByteOffset: sx * 2, as: UInt16.self) >> 6)
+                                    uv = Double(chromaRow.load(fromByteOffset: (sx / 2) * 4, as: UInt16.self) >> 6)
+                                    vv = Double(chromaRow.load(fromByteOffset: (sx / 2) * 4 + 2, as: UInt16.self) >> 6)
+                                } else {
+                                    yv = Double(lumaRow.load(fromByteOffset: sx, as: UInt8.self))
+                                    uv = Double(chromaRow.load(fromByteOffset: (sx / 2) * 2, as: UInt8.self))
+                                    vv = Double(chromaRow.load(fromByteOffset: (sx / 2) * 2 + 1, as: UInt8.self))
+                                }
+                                let y = (yv - lumaBlack) / lumaRange
+                                let cb = (uv - chromaMid) / chromaRange
+                                let cr = (vv - chromaMid) / chromaRange
+                                let rs = min(1, max(0, y + kr * cr))
+                                let gs = min(1, max(0, y - kgb * cb - kgr * cr))
+                                let bs = min(1, max(0, y + kb * cb))
+                                let l0 = curve[Int(rs * 4095)] * 10000 / 203
+                                let l1 = curve[Int(gs * 4095)] * 10000 / 203
+                                let l2 = curve[Int(bs * 4095)] * 10000 / 203
+                                let target = (row * width + column) * 4
+                                let written = Self.writeNormalPixel(
+                                    m[0] * l0 + m[1] * l1 + m[2] * l2,
+                                    m[3] * l0 + m[4] * l1 + m[5] * l2,
+                                    m[6] * l0 + m[7] * l1 + m[8] * l2,
+                                    tone: toneTable, peak: peak, gamma: gamma, out: out, target: target
+                                )
+                                if row % 8 == 0, column % 8 == 0 {
+                                    colourSum += Int(max(written.0, written.1, written.2)) - Int(min(written.0, written.1, written.2))
+                                    colourSamples += 1
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        guard let data = Self.bgraJpeg(pixels, width: width, height: height) else { return nil }
+        if !hdrColourLogged {
+            hdrColourLogged = true
+            let colourfulness = colourSamples > 0 ? colourSum * 100 / (colourSamples * 255) : 0
+            InAppLogBridge.shared.info(
+                tag: "Player/SeekPreview/HDR",
+                message: "\(hlg ? "HLG" : "HDR10/PQ") picture in normal colours in \(Int(Date().timeIntervalSince(start) * 1000)) ms " +
+                    "(\(tenBit ? 10 : 8)-bit, \(narrowWeights ? "BT.709" : "BT.2020 -> BT.709") colours, " +
+                    "colourfulness \(colourfulness)% (0% = black and white))"
+            )
+        }
+        return data
+    }
+
+    /// Fork: BGRA bytes -> JPEG.
+    private static func bgraJpeg(_ pixels: [UInt8], width: Int, height: Int) -> Data? {
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData),
+              let image = CGImage(
+                  width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+                  space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue),
+                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+              ) else { return nil }
+        return UIImage(cgImage: image).jpegData(compressionQuality: 0.82)
     }
 
     /// Fork: Dolby's compatibility id (8th byte of the Dolby configuration), or -1.
@@ -1037,7 +1210,6 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
         let maxPq = Int(colour.source_max_pq)
         let peakNits = maxPq > 0 ? Self.pqToLight[min(4095, maxPq)] * 10000 : 1000
         let peak = max(400, min(4000, peakNits)) / 203
-        let peakSquared = peak * peak
 
         func reshape(_ curve: DolbyCurve, _ component: Int, _ s: (Double, Double, Double)) -> Double {
             let own = component == 0 ? s.0 : (component == 1 ? s.1 : s.2)
@@ -1100,19 +1272,16 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
         let n = nonlinear
         let m = toRgb
         let o0 = offset[0], o1 = offset[1], o2 = offset[2]
-        // Light (as a square root, for detail in the dark parts) -> tone-mapped, gamma-encoded byte.
-        let toneTable: [UInt8] = (0..<4096).map { index in
-            let root = Double(index) / 4095
-            let light = root * root * 10000 / 203
-            let mapped = light * (1 + light / peakSquared) / (1 + light)
-            return UInt8(min(255, max(0, (pow(min(1, max(0, mapped)), 1 / 2.2) * 255).rounded())))
-        }
+        // Fork: bright parts rolled off by each pixel's brightest channel (keeps colours saturated;
+        // before, each channel was squeezed on its own and everything came out grey and dark).
+        let toneTable = Self.toneFactors(peak: peak)
         let bytesPerRow = width * 4
         var pixels = [UInt8](repeating: 255, count: bytesPerRow * height)
         var colourSum = 0
         var colourSamples = 0
         Self.pqToLight.withUnsafeBufferPointer { pq in
             toneTable.withUnsafeBufferPointer { tone in
+                Self.normalToGamma.withUnsafeBufferPointer { gamma in
                 pixels.withUnsafeMutableBufferPointer { out in
                     for row in 0..<height {
                         let sy = min(sourceHeight - 1, row * sourceHeight / height)
@@ -1144,19 +1313,21 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
                             let l0 = pq[Int(min(1, max(0, n[0] * i + n[1] * p + n[2] * t)) * 4095)]
                             let l1 = pq[Int(min(1, max(0, n[3] * i + n[4] * p + n[5] * t)) * 4095)]
                             let l2 = pq[Int(min(1, max(0, n[6] * i + n[7] * p + n[8] * t)) * 4095)]
-                            let red = tone[Int(min(1, max(0, m[0] * l0 + m[1] * l1 + m[2] * l2)).squareRoot() * 4095)]
-                            let green = tone[Int(min(1, max(0, m[3] * l0 + m[4] * l1 + m[5] * l2)).squareRoot() * 4095)]
-                            let blue = tone[Int(min(1, max(0, m[6] * l0 + m[7] * l1 + m[8] * l2)).squareRoot() * 4095)]
                             let target = (row * width + column) * 4
-                            out[target] = blue
-                            out[target + 1] = green
-                            out[target + 2] = red
+                            let white = 10000.0 / 203
+                            let (red, green, blue) = Self.writeNormalPixel(
+                                (m[0] * l0 + m[1] * l1 + m[2] * l2) * white,
+                                (m[3] * l0 + m[4] * l1 + m[5] * l2) * white,
+                                (m[6] * l0 + m[7] * l1 + m[8] * l2) * white,
+                                tone: tone, peak: peak, gamma: gamma, out: out, target: target
+                            )
                             if row % 8 == 0, column % 8 == 0 {
                                 colourSum += Int(max(red, green, blue)) - Int(min(red, green, blue))
                                 colourSamples += 1
                             }
                         }
                     }
+                }
                 }
             }
         }
