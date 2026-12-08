@@ -71,6 +71,7 @@ final class MPVPlayerBridgeImpl: NSObject, NuvioPlayerBridge {
     func play() { playerVC?.playPlayback() }
     func pause() { playerVC?.pausePlayback() }
     func seekTo(positionMs: Int64) { playerVC?.seekToMs(positionMs) }
+    func seekToKeyframe(positionMs: Int64) { playerVC?.seekToKeyframeMs(positionMs) }
     func seekBy(offsetMs: Int64) { playerVC?.seekByMs(offsetMs) }
     func setSystemControlHandler(handler: PlayerSystemControlHandler?) {
         if let handler {
@@ -1023,6 +1024,8 @@ final class MPVPlayerViewController: UIViewController {
         setSetupOption("hdr-compute-peak", "yes")
         setSetupOption("demuxer-max-bytes", "\(Self.isMemoryConstrained ? Self.constrainedDemuxerMaxBytes : Self.demuxerMaxBytes)")
         setSetupOption("demuxer-max-back-bytes", "\(Self.isMemoryConstrained ? Self.constrainedDemuxerMaxBackBytes : Self.demuxerMaxBackBytes)")
+        // Fork: after a jump, carry on once half a second of video is ready (mpv's default waits 1 s).
+        setSetupOption("cache-pause-wait", "0.5")
         if Self.isMemoryConstrained {
             setSetupOption("linear-downscaling", "no")
             setSetupOption("correct-downscaling", "no")
@@ -1439,6 +1442,15 @@ final class MPVPlayerViewController: UIViewController {
         let seconds = Double(ms) / 1000.0
         if isRecoveringFromDeviceLoss { deviceLossResumeSeconds = max(0, seconds) }
         command("seek", args: [String(format: "%.3f", seconds), "absolute"])
+    }
+
+    /// Fork: jump to the key frame at [ms] (no decoding forward to an exact frame), used when letting
+    /// go of the seek bar lands on the picture that was shown.
+    func seekToKeyframeMs(_ ms: Int64) {
+        guard mpv != nil else { return }
+        let seconds = Double(ms) / 1000.0
+        if isRecoveringFromDeviceLoss { deviceLossResumeSeconds = max(0, seconds) }
+        command("seek", args: [String(format: "%.3f", seconds), "absolute+keyframes"])
     }
 
     func seekByMs(_ ms: Int64, exact: Bool = false) {

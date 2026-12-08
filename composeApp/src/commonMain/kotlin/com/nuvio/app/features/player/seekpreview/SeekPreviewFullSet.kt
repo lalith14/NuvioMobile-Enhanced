@@ -109,6 +109,9 @@ private const val FirstPictureTimeoutMs = 20_000L
 /** A picture that timed out this many times isn't tried again this session. */
 private const val TimeoutsBeforeSkipping = 2
 
+/** Fork: the exact frame time of each picture (second=ms per line), kept next to the pictures. */
+private const val FrameTimesFile = "frames.txt"
+
 /** Fork: bump when pictures come out differently, so old saved ones are made again. */
 private const val PictureStyle = "v2"
 
@@ -311,6 +314,7 @@ internal class SeekPreviewFullSet(
     }
 
     fun stop() {
+        if (!closed && made > 0) runCatching { saveFrameTimes() }
         closed = true
         prewarmJobs.forEach { it.cancel() }
         val early = synchronized(prewarmedLock) { prewarmed.toList().also { prewarmed.clear() } }
@@ -668,6 +672,7 @@ internal class SeekPreviewFullSet(
         if (made > 0) ", ${pictureMsTotal / made} ms per picture on average" else ""
 
     private fun logProgress() {
+        if (made % ProgressLogEvery == 0) runCatching { saveFrameTimes() }
         if (made % ProgressLogEvery == 0) {
             InAppLogger.info(
                 Tag,
@@ -1088,7 +1093,24 @@ internal class SeekPreviewFullSet(
         SeekPreviewDisk.list(setId).forEach { name ->
             name.removeSuffix(".jpg").takeIf { it != name }?.toIntOrNull()?.let { available += it }
         }
+        // Fork: the exact time of each saved picture's frame, so letting go can land on that frame.
+        SeekPreviewDisk.read(setId, FrameTimesFile)?.decodeToString()?.lineSequence()?.forEach { line ->
+            val second = line.substringBefore('=').toIntOrNull() ?: return@forEach
+            val at = line.substringAfter('=', "").toLongOrNull() ?: return@forEach
+            synchronized(frameTimesLock) { frameTimes[second] = at }
+        }
     }
+
+    /** Fork: saves the frame times (every 20 pictures and when the player closes). */
+    private fun saveFrameTimes() {
+        val text = synchronized(frameTimesLock) {
+            frameTimes.entries.filter { it.key in available }.joinToString("\n") { "${it.key}=${it.value}" }
+        }
+        if (text.isNotEmpty()) SeekPreviewDisk.write(setId, FrameTimesFile, text.encodeToByteArray())
+    }
+
+    /** Fork: the exact time (ms) of the frame behind the picture at [second], when known. */
+    fun frameMsOf(second: Int): Long? = synchronized(frameTimesLock) { frameTimes[second] }
 
     private fun writeMeta(durationS: Int) {
         if (SeekPreviewDisk.read(setId, "meta.txt") != null) return

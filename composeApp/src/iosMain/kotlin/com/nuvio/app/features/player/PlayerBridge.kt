@@ -22,6 +22,8 @@ interface NuvioPlayerBridge {
     fun pause()
     fun seekTo(positionMs: Long)
     fun seekBy(offsetMs: Long)
+    /** Fork: jump to the key frame at [positionMs] (mpv "absolute+keyframes"). */
+    fun seekToKeyframe(positionMs: Long)
     fun setSystemControlHandler(handler: PlayerSystemControlHandler?)
     fun getKeepsPlaybackInBackground(): Boolean
     fun retry()

@@ -36,8 +36,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.layout.onSizeChanged
+import com.nuvio.app.features.player.seekpreview.SeekLanding
 import com.nuvio.app.features.player.seekpreview.doneReason
 import com.nuvio.app.features.player.seekpreview.landingFor
+import com.nuvio.app.features.player.seekpreview.keyframeTargetMs
 import com.nuvio.app.features.player.seekpreview.rememberSeekPreviewController
 import com.nuvio.app.features.player.skip.PlayerNextEpisodeRules
 import com.nuvio.app.core.logging.InAppLogger
@@ -905,10 +907,25 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
                             },
                         )
                     }
-                    finishTimelineScrub(targetMs)
-                    playerController?.seekTo(targetMs)
+                    // Fork: land on the full picture you saw (starts at once, no decoding forward).
+                    val keyframeMs = if (isPartyControlLocked) null else seekPreview?.let { preview ->
+                        seekLanding?.keyframeTargetMs(preview, playbackSnapshot.positionMs)
+                    }
+                    if (keyframeMs != null) {
+                        InAppLogger.info(
+                            "Player/SeekPreview",
+                            "landing on the picture's own frame at ${keyframeMs / 1000.0}s " +
+                                "(${(keyframeMs - targetMs) / 1000}s from your finger): starts without decoding forward",
+                        )
+                        seekLanding = seekLanding?.let { SeekLanding(keyframeMs, it.bitmap, it.pictureMs) }
+                        finishTimelineScrub(keyframeMs)
+                        playerController?.seekToKeyframe(keyframeMs)
+                    } else {
+                        finishTimelineScrub(targetMs)
+                        playerController?.seekTo(targetMs)
+                    }
                     scheduleProgressSyncAfterSeek()
-                    publishPartyPlayback(positionMs = targetMs)
+                    publishPartyPlayback(positionMs = keyframeMs ?: targetMs)
                 }
             },
             horizontalSafePadding = horizontalSafePadding,

@@ -10,6 +10,8 @@ interface PlayerEngineController {
     fun pause()
     fun seekTo(positionMs: Long)
     fun seekBy(offsetMs: Long)
+    /** Fork: jump to the full picture (key frame) at [positionMs], without decoding forward. */
+    fun seekToKeyframe(positionMs: Long) = seekTo(positionMs)
     fun retry()
     fun isPictureInPictureSupported(): Boolean = false
     fun startPictureInPicture() {}

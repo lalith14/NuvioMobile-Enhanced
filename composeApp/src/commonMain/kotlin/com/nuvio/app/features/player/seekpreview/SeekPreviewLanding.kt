@@ -21,14 +21,19 @@ import kotlin.math.abs
 import kotlin.time.TimeSource
 
 /** A picture this close to where you let go is good enough to stand in for the video. */
-private const val LandingPictureWithinMs = 15_000L
+private const val LandingPictureWithinMs = 20_000L
 
 /**
  * After you let go of the seek bar, the picture you chose covers the screen until the video has
  * really got there. Without it the old frame stays up for a second or two while the stream loads,
  * which looks like the wrong scene opened.
  */
-internal class SeekLanding(val targetMs: Long, val bitmap: ImageBitmap) {
+internal class SeekLanding(
+    val targetMs: Long,
+    val bitmap: ImageBitmap,
+    /** Fork: where the picture on screen is from (its seek-bar second, in ms). */
+    val pictureMs: Long = targetMs,
+) {
     val started = TimeSource.Monotonic.markNow()
 }
 
@@ -36,7 +41,7 @@ internal class SeekLanding(val targetMs: Long, val bitmap: ImageBitmap) {
 internal fun SeekPreviewController.landingFor(targetMs: Long): SeekLanding? {
     val shown = frame ?: return null
     if (abs(shown.positionMs - targetMs) > LandingPictureWithinMs) return null
-    return SeekLanding(targetMs, shown.bitmap)
+    return SeekLanding(targetMs, shown.bitmap, shown.positionMs)
 }
 
 /**
@@ -82,4 +87,21 @@ internal fun SeekPreviewLandingCover(landing: SeekLanding?, modifier: Modifier =
             // (two circles looked like it was loading twice).
         }
     }
+}
+
+/** Fork: letting go lands straight on the picture you saw when it's at most this far from your finger. */
+private const val LandOnPictureWithinMs = 10_000L
+
+/**
+ * Fork: where to land after letting go: the full picture (key frame) behind the picture you saw, so
+ * the player can start at once instead of decoding forward to the exact second (about 0.3-1 s
+ * faster, more on 4K), and what plays first is the picture you chose. Null: land on [targetMs] exactly
+ * (no picture close enough). The 1 ms nudge keeps the player on that very key frame whichever way it
+ * jumps.
+ */
+internal fun SeekLanding.keyframeTargetMs(controller: SeekPreviewController, currentMs: Long): Long? {
+    if (kotlin.math.abs(pictureMs - targetMs) > LandOnPictureWithinMs) return null
+    val second = (pictureMs / 1000L).toInt()
+    val frameMs = controller.frameMsOf(second) ?: return null
+    return if (frameMs >= currentMs) (frameMs - 1L).coerceAtLeast(0L) else frameMs + 1L
 }

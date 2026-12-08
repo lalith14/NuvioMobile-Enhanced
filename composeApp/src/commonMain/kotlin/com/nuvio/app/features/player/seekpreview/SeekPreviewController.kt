@@ -133,6 +133,9 @@ internal class SeekPreviewController(
         SeekPreviewOpening.current = this
     }
 
+    /** Fork: the exact time of the frame behind the saved picture at [second], when known. */
+    fun frameMsOf(second: Int): Long? = fullSet?.frameMsOf(second)
+
     /** Fork: what the seek bar did in the last minute, for the energy log (null without a picture set). */
     fun energyNote(): String? = fullSet?.energyNote()
 

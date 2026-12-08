@@ -180,6 +180,11 @@ actual fun PlatformPlayerSurface(
                 bridge.seekTo(targetMs)
             }
 
+            override fun seekToKeyframe(positionMs: Long) {
+                InAppLogger.info("Player/iOS", "control seekToKeyframe fromMs=${bridge.getPositionMs()} targetMs=$positionMs")
+                bridge.seekToKeyframe(positionMs)
+            }
+
             override fun seekBy(offsetMs: Long) {
                 val currentMs = bridge.getPositionMs().coerceAtLeast(0L)
                 val targetMs = (currentMs + offsetMs).coerceAtLeast(0L)
