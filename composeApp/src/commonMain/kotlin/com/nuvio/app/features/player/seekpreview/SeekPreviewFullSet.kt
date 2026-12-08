@@ -37,6 +37,9 @@ internal const val FullSetWidthPx = 768
 
 private const val Workers = 6
 
+/** Fork: a picture slower than this (without connecting first) switches on full detail in Debug Logs for 20 s. */
+private const val SlowPictureMs = 2_500L
+
 /** Fork: picture-makers for 4K / HDR files (each picture is far heavier: 2 while dragging or opening, 1 while watching), and before the size is known. */
 private const val HeavyVideoWorkers = 2
 private const val UnknownVideoWorkers = 3
@@ -46,7 +49,7 @@ private const val CopyWorkers = 3
 
 /**
  * Fork: while you're just watching (not dragging, not opening), at most one new picture every this
- * long: 4K about 30 a minute, a light copy about 60 a minute (cooler phone, less battery).
+ * long: 4K about 30 a minute, a light copy or 1080p about 60 a minute (cooler phone, less battery).
  */
 private const val WatchingHeavyGapMs = 2_000L
 private const val WatchingCopyGapMs = 1_000L
@@ -200,7 +203,7 @@ internal class SeekPreviewFullSet(
     private var aliveWorkers = 0
     private val failedSeconds = HashSet<Int>()
     private var pictureMsTotal = 0L
-    private val verbose: Boolean get() = SmoothnessMode.seekPreviewDebug
+    private val verbose: Boolean get() = SeekPreviewLog.detailed
     private var smoothSince: TimeSource.Monotonic.ValueTimeMark? = null
     // Fork: where the pictures are read from: the playing file, or a lighter 1080p copy of a 4K film.
     @Volatile
@@ -490,6 +493,9 @@ internal class SeekPreviewFullSet(
                     isScrubbing() || SeekPreviewOpening.preparing -> 0L
                     onCopy -> WatchingCopyGapMs
                     heavyVideo == true -> WatchingHeavyGapMs
+                    // Fork: 1080p too (it made ~250 pictures in 30 s with 6 picture-makers while you
+                    // just watched, right before the phone got warm on 9 Dec). Dragging stays full speed.
+                    heavyVideo == false -> WatchingCopyGapMs
                     else -> 0L
                 }
                 if (gapMs > 0L) {
@@ -618,6 +624,7 @@ internal class SeekPreviewFullSet(
                     source?.let { closeSource(it) }
                     source = null
                     openedUrl = null
+                    SeekPreviewLog.problem(Tag, "a picture took too long")
                     InAppLogger.warn(
                         Tag,
                         "worker $number: ${second}s took over ${timeout.limitMs / 1000} s, given up " +
@@ -637,6 +644,7 @@ internal class SeekPreviewFullSet(
                         rateLimited = true
                         val wait = minOf(RateLimitFirstWaitMs shl (rateLimitHits - 1).coerceAtMost(4), RateLimitMaxWaitMs)
                         backoffUntilMs = nowMs() + wait
+                        SeekPreviewLog.problem(Tag, "the server refused (too many requests)")
                         InAppLogger.warn(
                             Tag,
                             "server refused with too many requests (hit $rateLimitHits, ${RequestBudget.count()} requests in 5 min): " +
@@ -646,6 +654,7 @@ internal class SeekPreviewFullSet(
                         failures = 0
                         continue
                     }
+                    SeekPreviewLog.problem(Tag, "a picture failed")
                     InAppLogger.warn(
                         Tag,
                         "worker $number: ${second}s failed after ${mark.elapsedNow().inWholeMilliseconds} ms: ${error.message}" +
@@ -712,6 +721,10 @@ internal class SeekPreviewFullSet(
                         copyUnverified += second
                     }
                     maybeRecheckCopy()
+                }
+                // Fork: a slow picture (not counting a first connection) switches on full detail for 20 s.
+                if (tookMs > SlowPictureMs && result.second?.contains("connect") != true) {
+                    SeekPreviewLog.problem(Tag, "slow picture: ${second}s took $tookMs ms")
                 }
                 if (verbose) {
                     InAppLogger.debug(
@@ -812,7 +825,10 @@ internal class SeekPreviewFullSet(
     private fun workerLimit(): Int {
         val thermal = seekPreviewThermalLevel()
         if (thermal != lastThermal) {
-            if (lastThermal >= 0) InAppLogger.info(Tag, "phone is now ${thermalName(thermal)} (was ${thermalName(lastThermal)})")
+            if (lastThermal >= 0) {
+                InAppLogger.info(Tag, "phone is now ${thermalName(thermal)} (was ${thermalName(lastThermal)})")
+                if (thermal > lastThermal) SeekPreviewLog.problem(Tag, "phone got warmer")
+            }
             else InAppLogger.info(Tag, "phone temperature: ${thermalName(thermal)}")
             lastThermal = thermal
         }

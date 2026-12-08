@@ -384,8 +384,8 @@ internal fun ForkHomeSettingsScreen(onBack: () -> Unit, page: Int = ForkSettings
                         SettingsGroupDivider(isTablet = isTablet)
                         SettingsSwitchRow(
                             title = "Detailed seek-bar logs",
-                            description = "Adds a timing for every seek-bar picture and each plan change to Debug Logs " +
-                                "(for fixing problems). Short summary lines are always kept.",
+                            description = "Logs every seek-bar picture and finger move all the time. Off: short " +
+                                "summaries, plus full detail for 20 s whenever something goes wrong.",
                             checked = SmoothnessMode.seekPreviewDebug,
                             isTablet = isTablet,
                             onCheckedChange = { on ->

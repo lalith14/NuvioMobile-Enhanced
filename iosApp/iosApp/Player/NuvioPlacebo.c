@@ -84,11 +84,12 @@ static int ensure_started_locked(char *error, size_t errorSize)
     if (!g_log) {
         g_log = pl_log_create(PL_API_VER, pl_log_params(
             .log_cb = forward_log,
-            .log_level = PL_LOG_INFO,
+            .log_level = g_verbose ? PL_LOG_INFO : PL_LOG_WARN,
         ));
     } else {
-        // Startup messages (device, features) are useful once; after that only problems.
-        pl_log_level_update(g_log, PL_LOG_INFO);
+        // Fork (9 Dec): the device/feature dump (80 lines) only with detailed logs on; the app logs
+        // its own one-line summary when the colour engine starts. Problems are always logged.
+        pl_log_level_update(g_log, g_verbose ? PL_LOG_INFO : PL_LOG_WARN);
     }
 
     struct pl_vulkan_params vulkanParams = pl_vulkan_default_params;

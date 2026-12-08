@@ -13,11 +13,14 @@ import kotlin.time.TimeSource
 private const val Tag = "Player/Energy"
 private const val CheckEveryMs = 5_000L
 private const val FirstLineAfterMs = 15_000L
-private const val LineEveryMs = 60_000L
+private const val LineEveryMs = 30_000L
+
+/** Fork: the last heat level seen, kept across videos so "phone got WARMER" shows between titles too. */
+private var lastThermalSeen = -1
 
 /**
- * Fork: the energy log (only with "Detailed seek-bar logs" on). 15 s after a video starts, then every
- * minute, and straight away when the phone gets warmer or cooler, one line says what was using power:
+ * Fork: the energy log (always on since 9 Dec; one line every 30 s). 15 s after a video starts, then every
+ * 30 s, and straight away when the phone gets warmer or cooler, one line says what was using power:
  * the app's processor use, how the video is decoded (video chip or software), frames dropped, the
  * seek bar's work in the last minute, battery/charging, screen brightness and screen recording.
  * So a log alone shows why the phone got warm. Cost: a few reads every 5 s.
@@ -25,12 +28,12 @@ private const val LineEveryMs = 60_000L
 @Composable
 internal fun PlayerScreenRuntime.BindEnergyLog() {
     LaunchedEffect(activePlaybackKey) {
-        var lastThermal = -1
+        var lastThermal = lastThermalSeen
         var lastLine: TimeSource.Monotonic.ValueTimeMark? = null
         val started = TimeSource.Monotonic.markNow()
         while (true) {
             delay(CheckEveryMs)
-            if (!SmoothnessMode.seekPreviewDebug || !initialLoadCompleted) continue
+            if (!initialLoadCompleted) continue
             val controller = playerController ?: continue
             val thermal = seekPreviewThermalLevel()
             val changed = lastThermal >= 0 && thermal != lastThermal
@@ -59,7 +62,11 @@ internal fun PlayerScreenRuntime.BindEnergyLog() {
                 )
                 lastLine = TimeSource.Monotonic.markNow()
             }
+            if (changed && thermal > lastThermal) {
+                com.nuvio.app.features.player.seekpreview.SeekPreviewLog.problem(Tag, "phone got warmer")
+            }
             lastThermal = thermal
+            lastThermalSeen = thermal
         }
     }
 }

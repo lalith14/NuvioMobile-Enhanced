@@ -149,8 +149,8 @@ internal class SeekPreviewController(
     private var dragLongestRunS = 0L
     private var dragLongestRunAt = -1
 
+    // Fork: always counted (cheap), so every drag gets its one summary line.
     private fun noteDragPosition(bucketMs: Long) {
-        if (!SmoothnessMode.seekPreviewDebug) return
         dragPositions++
         val nearest = fullSet?.nearestSecond(bucketMs)
         val away = nearest?.let { abs(it * 1000L - bucketMs) / 1000L }
@@ -246,7 +246,9 @@ internal class SeekPreviewController(
         wantedMs = bucket
         if (!dragLogged) {
             dragLogged = true
-            InAppLogger.debug(LogTag, "drag started at ${bucket / 1000}s; ${fullSet?.count ?: 0} saved pictures so far")
+            if (SeekPreviewLog.detailed) {
+                InAppLogger.debug(LogTag, "drag started at ${bucket / 1000}s; ${fullSet?.count ?: 0} saved pictures so far")
+            }
         }
         // Fork: the part under your finger jumps the queue for the whole-movie pictures.
         fullSet?.focusFinger(bucket)
@@ -270,7 +272,7 @@ internal class SeekPreviewController(
             if (abs(shown.positionMs - bucket) > FarPictureMs) {
                 if (!waitingLogged) {
                     waitingLogged = true
-                    InAppLogger.debug(LogTag, "no picture near ${bucket / 1000}s yet (closest ${shown.positionMs / 1000}s), loading")
+                    if (SeekPreviewLog.detailed) InAppLogger.debug(LogTag, "no picture near ${bucket / 1000}s yet (closest ${shown.positionMs / 1000}s), loading")
                 }
                 frame = null
             }
@@ -345,7 +347,13 @@ internal class SeekPreviewController(
     }
 
     fun endScrub() {
-        if (dragLogged) InAppLogger.debug(LogTag, "drag ended; ${fullSet?.count ?: 0} saved pictures${dragSummary()}")
+        if (dragLogged) {
+            // Fork: one line per drag; a drag that was mostly over empty parts of the bar switches on
+            // full detail for the next 20 s.
+            val mostlyEmpty = dragPositions >= 10 && dragNone * 3 > dragPositions
+            InAppLogger.info(LogTag, "drag ended; ${fullSet?.count ?: 0} saved pictures${dragSummary()}")
+            if (mostlyEmpty) SeekPreviewLog.problem(LogTag, "drag over parts of the bar with no pictures")
+        }
         dragLogged = false
         scrubbing = false
         if (feed != null) {
@@ -529,7 +537,7 @@ internal class SeekPreviewController(
             // Only if nothing closer (an exact picture) arrived meanwhile.
             if (shown == null || abs(second * 1000L - wantedMs) <= abs(shown.positionMs - wantedMs)) {
                 frame = SeekPreviewFrame(second * 1000L, bitmap)
-                if (second != lastLoggedSavedSecond && SmoothnessMode.seekPreviewDebug) {
+                if (second != lastLoggedSavedSecond && SeekPreviewLog.detailed) {
                     lastLoggedSavedSecond = second
                     val away = abs(second - wantedMs / 1000L)
                     InAppLogger.debug(

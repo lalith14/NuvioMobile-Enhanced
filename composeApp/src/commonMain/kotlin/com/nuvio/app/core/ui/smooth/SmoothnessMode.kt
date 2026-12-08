@@ -19,7 +19,7 @@ object SmoothnessMode {
     // Fork: v2 = on by default (light copies only, never back to 4K); the v1 choice (off by default) is ignored.
     private const val SeekPreviewsCopyKey = "fork_seek_previews_copy_v2"
     private const val MobileEssentialsKey = "fork_save_mobile_data_v2"
-    private const val SeekPreviewDebugKey = "fork_seek_preview_debug_v1"
+    private const val SeekPreviewDebugKey = "fork_seek_preview_debug_v2"
     private const val PrepareBeforePlayingKey = "fork_prepare_before_playing_v1"
 
     var userEnabled: Boolean by mutableStateOf(SmoothnessPlatform.loadBoolean(UserEnabledKey) ?: false)
@@ -46,11 +46,12 @@ object SmoothnessMode {
         private set
 
     /**
-     * "Detailed seek-bar logs": per-picture timings and every finger/plan change in Debug Logs.
-     * On by default only in TEST builds; the short summary lines are always logged.
+     * "Detailed seek-bar logs": per-picture timings and every finger/plan change in Debug Logs, all the
+     * time. Off by default (v2, 9 Dec): short summaries are always logged, and full detail switches on
+     * by itself for 20 s when something goes wrong (SeekPreviewLog).
      */
     var seekPreviewDebug: Boolean by mutableStateOf(
-        SmoothnessPlatform.loadBoolean(SeekPreviewDebugKey) ?: com.nuvio.app.core.build.ForkBuildInfo.isTestBuild,
+        SmoothnessPlatform.loadBoolean(SeekPreviewDebugKey) ?: false,
     )
         private set
 

@@ -68,13 +68,39 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
     }
 
     func frameJpeg(positionMs: Int64, maxWidth: Int32) -> Data? {
-        picture(positionMs: positionMs, maxWidth: maxWidth, exact: false)
+        Self.measuringCpu { picture(positionMs: positionMs, maxWidth: maxWidth, exact: false) }
+    }
+
+    // Fork: processor time used making seek-bar pictures (all picture-makers together), for the energy
+    // log: each picture is made on the calling thread, so its thread CPU time is the picture's cost
+    // (connecting, reading, decoding set-up, shrinking, colours, JPEG). The video chip and graphics
+    // chip work itself isn't processor time and isn't counted.
+    private static let statsLock = NSLock()
+    private static var cpuNanosTotal: UInt64 = 0
+    private static var chipNoteLogged = ""
+
+    /// Fork: total processor time (ns) used for seek-bar pictures since the app started.
+    static func seekBarCpuNanos() -> UInt64 {
+        statsLock.lock()
+        defer { statsLock.unlock() }
+        return cpuNanosTotal
+    }
+
+    private static func measuringCpu(_ body: () -> Data?) -> Data? {
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        defer {
+            let used = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) &- start
+            statsLock.lock()
+            cpuNanosTotal &+= used
+            statsLock.unlock()
+        }
+        return body()
     }
 
     /// Fork: the picture at exactly [positionMs] (decodes forward from the full picture before it),
     /// used to compare a 1080p copy with the playing file at the very same moment.
     func exactFrameJpeg(positionMs: Int64, maxWidth: Int32) -> Data? {
-        picture(positionMs: positionMs, maxWidth: maxWidth, exact: true)
+        Self.measuringCpu { picture(positionMs: positionMs, maxWidth: maxWidth, exact: true) }
     }
 
     /// Fork: the time (ms) of the frame the last picture was made from, or -1.
@@ -534,7 +560,13 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
         // Colour range, transfer (HDR), colour space and Dolby side data, as on the big frame.
         _ = av_frame_copy_props(wrapper, frame)
         wrapper.pointee.sample_aspect_ratio = AVRational(num: 1, den: 1)
-        if !chipShrinkLogged {
+        // Fork: once per video size for the whole app run (each picture-maker logged it before).
+        let chipNote = "\(sourceWidth)x\(sourceHeight)->\(targetWidth)x\(targetHeight)"
+        Self.statsLock.lock()
+        let firstForSize = Self.chipNoteLogged != chipNote
+        Self.chipNoteLogged = chipNote
+        Self.statsLock.unlock()
+        if !chipShrinkLogged, firstForSize {
             chipShrinkLogged = true
             InAppLogBridge.shared.info(
                 tag: "Player/SeekPreview/Chip",

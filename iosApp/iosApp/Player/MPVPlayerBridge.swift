@@ -277,24 +277,40 @@ final class MPVPlayerBridgeImpl: NSObject, NuvioPlayerBridge {
     func bufferedAheadMs() -> Int64 { return playerVC?.bufferedAheadMs ?? -1 }
     func setStartPositionMs(positionMs: Int64) { ensurePlayerViewController().pendingStartMs = positionMs }
 
-    // Fork: for the energy log (detailed logs only): what uses power right now, so a log alone
-    // can say why the phone got warm. Cheap: a few property reads, once a minute or on a heat change.
-    private var lastCpuSeconds: Double = -1
-    private var lastCpuUptime: TimeInterval = 0
+    // Fork: for the energy log (always on, every 30 s): what uses power right now, so a log alone
+    // can say why the phone got warm. Cheap: a few property reads, every 30 s or on a heat change.
+    // Fork fix (9 Dec): start counting when the player is made, so the first line already has the
+    // processor use (before, short tests never got a second line, so it never showed).
+    private var lastCpuSeconds: Double = MPVPlayerBridgeImpl.processCpuSeconds()
+    private var lastCpuUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
+    private var lastSeekBarCpuNanos: UInt64 = FFmpegSeekPreviewGenerator.seekBarCpuNanos()
+
+    private static func processCpuSeconds() -> Double {
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        return Double(usage.ru_utime.tv_sec) + Double(usage.ru_utime.tv_usec) / 1_000_000 +
+            Double(usage.ru_stime.tv_sec) + Double(usage.ru_stime.tv_usec) / 1_000_000
+    }
 
     func diagnosticsLine() -> String {
         var parts: [String] = []
-        var usage = rusage()
-        getrusage(RUSAGE_SELF, &usage)
-        let cpuSeconds = Double(usage.ru_utime.tv_sec) + Double(usage.ru_utime.tv_usec) / 1_000_000 +
-            Double(usage.ru_stime.tv_sec) + Double(usage.ru_stime.tv_usec) / 1_000_000
+        let cpuSeconds = Self.processCpuSeconds()
+        let seekBarNanos = FFmpegSeekPreviewGenerator.seekBarCpuNanos()
         let uptime = ProcessInfo.processInfo.systemUptime
-        if lastCpuSeconds >= 0, uptime - lastCpuUptime > 1 {
-            let percent = Int((cpuSeconds - lastCpuSeconds) / (uptime - lastCpuUptime) * 100)
-            parts.append("app processor use \(percent)% (100% = one core fully busy)")
+        let span = uptime - lastCpuUptime
+        if span > 1 {
+            // Fork: split into seek-bar pictures and the rest (video player, screen, app).
+            let total = max(0, (cpuSeconds - lastCpuSeconds) / span * 100)
+            let seekBar = min(total, Double(seekBarNanos &- lastSeekBarCpuNanos) / 1_000_000_000 / span * 100)
+            parts.append(
+                "processor \(Int(total))% over the last \(Int(span)) s (100% = one core fully busy): " +
+                    "seek-bar pictures \(Int(seekBar))%, video player and rest of the app \(Int(total - seekBar))%; " +
+                    "video chip and graphics chip not included"
+            )
         }
         lastCpuSeconds = cpuSeconds
         lastCpuUptime = uptime
+        lastSeekBarCpuNanos = seekBarNanos
         if let vc = playerVC { parts.append(vc.decodingDiagnostics()) }
         let heat: String
         switch ProcessInfo.processInfo.thermalState {
@@ -2871,6 +2887,25 @@ final class MPVPlayerViewController: UIViewController {
         }
     }
 
+    // Fork: decoder messages that are normal on iPhone (see the log-message handler).
+    private static let harmlessDecoderNoise = [
+        "VK_KHR_video_decode_queue",
+        "Could not find ref with POC",
+        "Error constructing the frame RPS",
+        "First slice in a frame missing",
+        "Skipping invalid undecodable NALU",
+        "Multiple Dolby Vision RPUs found",
+        "Error parsing NAL unit",
+        "no frame!",
+        "UDTA parsing failed",
+        "timescale not set",
+    ]
+
+    private static func isHarmlessDecoderNoise(prefix: String, text: String) -> Bool {
+        guard prefix.hasPrefix("ffmpeg/") else { return false }
+        return harmlessDecoderNoise.contains { text.contains($0) }
+    }
+
     private static let keepAliveReconnectSummary =
         "HTTP keep-alive connection closed by the server; reconnecting"
 
@@ -3011,7 +3046,12 @@ final class MPVPlayerViewController: UIViewController {
                         let prefix = String(cString: msg.pointee.prefix!)
                         let level = String(cString: msg.pointee.level!)
                         let text = String(cString: msg.pointee.text!)
-                        self.appendPlaybackLog(prefix: prefix, level: level, text: text)
+                        // Fork: skip the decoder's normal chatter after opening or a jump (no Vulkan
+                        // decoding on iPhone, so it uses the video chip; missing reference frames until
+                        // the next full picture). It filled a third of Debug Logs and isn't a problem.
+                        if !MPVPlayerViewController.isHarmlessDecoderNoise(prefix: prefix, text: text) {
+                            self.appendPlaybackLog(prefix: prefix, level: level, text: text)
+                        }
                         print("[MPV][\(prefix)] \(level): \(text)", terminator: "")
                     }
                 default:

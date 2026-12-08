@@ -317,7 +317,11 @@ actual fun PlatformPlayerSurface(
                     )
                 }
                 Logger.d(TAG) { "getSubtitleTracks: found ${tracks.size} tracks" }
-                InAppLogger.debug("Player/iOS", "getSubtitleTracks count=${tracks.size}")
+                // Fork: only when the count changes (it was logged several times a second).
+                if (tracks.size != forkLastSubtitleTrackCount) {
+                    forkLastSubtitleTrackCount = tracks.size
+                    InAppLogger.debug("Player/iOS", "getSubtitleTracks count=${tracks.size}")
+                }
                 return tracks
             }
 
@@ -811,3 +815,6 @@ private fun encodePlaybackHeadersForBridge(headers: Map<String, String>): String
         Json.encodeToString(sanitized)
     }.getOrNull()
 }
+
+// Fork: last logged subtitle track count (see getSubtitleTracks).
+private var forkLastSubtitleTrackCount = -1

@@ -191,9 +191,25 @@ internal object SeekPreviewCopies {
                     }.getOrNull() ?: return null
                     return signature(jpeg)
                 }
-                val lengthMs = source.durationMs()
-                if (lengthMs == null || ownDurationMs <= 0L) {
-                    InAppLogger.info(Tag, "$tag: length not known, skipped")
+                if (ownDurationMs <= 0L) {
+                    InAppLogger.info(Tag, "$tag: the playing file's length isn't known yet, skipped")
+                    continue
+                }
+                // Fork fix: a copy's file only opens with its first picture, so its length was always
+                // "not known" before (every copy was skipped). Open it with a picture at the first
+                // moment to compare, then read the length.
+                var openError: String? = null
+                val lengthMs = source.durationMs() ?: run {
+                    runCatching { source.frameJpeg(own.first().first.frameMs.coerceAtLeast(0L), widthPx) }
+                        .onFailure { openError = it.message ?: it::class.simpleName }
+                    source.durationMs()
+                }
+                if (lengthMs == null) {
+                    InAppLogger.info(
+                        Tag,
+                        "$tag: couldn't read its length (${openError ?: "the file doesn't say"}), skipped " +
+                            "(${mark.elapsedNow().inWholeMilliseconds} ms)",
+                    )
                     continue
                 }
                 val ratio = lengthMs.toDouble() / ownDurationMs
