@@ -20,6 +20,9 @@ private const val BufferTargetLightMs = 5_000L
 
 private const val TickMs = 250L
 
+/** After "play", the title stays up until the video moves, at most this long. */
+private const val MaxWaitForMotionMs = 2_000L
+
 /** Below this the server is "sending slowly" (said on the screen, so it's clear it isn't the app). */
 private const val SlowServerBytesPerSecond = 200_000L
 
@@ -45,6 +48,7 @@ private enum class OpeningStage(val logName: String) {
 
 /** Fork: the video waits (paused) on the opening screen for this playback; set when a new video starts. */
 internal fun PlayerScreenRuntime.startOpeningHold() {
+    openingAwaitingMotion = false
     openingHold = SmoothnessMode.prepareBeforePlaying != PrepareBeforePlaying.Off
     openingPrepStarted = false
     openingPlayNowRequested = false
@@ -160,24 +164,22 @@ internal fun PlayerScreenRuntime.BindOpeningPrepEffects() {
                 OpeningStage.Buffering -> "Buffering the video…"
                 OpeningStage.Preparing -> "Getting ready…"
             }
-            when (now) {
-                OpeningStage.Building -> details += "Setting up the video player · ${seconds(inStage)}"
-                OpeningStage.Connecting -> {
-                    details += "Waiting for the server to answer and send the video's index · ${seconds(inStage)}"
-                    if (inStage >= 3_000L) details += "Some servers take 3–6 s to answer the first time"
-                }
-                OpeningStage.Jumping -> details += "Downloading from the new spot · ${seconds(inStage)}"
+            // Fork: at most 3 short lines, so nothing runs off the bottom in landscape.
+            details += when (now) {
+                OpeningStage.Building -> "Setting up the video player · ${seconds(inStage)}"
+                OpeningStage.Connecting -> "Waiting for the server to answer · ${seconds(inStage)}" +
+                    if (inStage >= 3_000L) " (some take 3–6 s)" else ""
+                OpeningStage.Jumping -> "Downloading from that spot · ${seconds(inStage)}"
                 OpeningStage.Buffering -> {
                     val ahead = bufferedAhead()
                     val rate = bufferRate.add(ahead)
-                    details += "Video buffered: ${seconds(ahead)} · ${seconds(inStage)} so far"
-                    if (rate != null && rate > 50.0) details += "Downloading ${oneDecimal(rate / 1000.0)} s of video per second"
+                    "${seconds(ahead)} of video buffered · ${seconds(inStage)} so far" +
+                        if (rate != null && rate > 50.0) " (${oneDecimal(rate / 1000.0)} s per second)" else ""
                 }
-                OpeningStage.Preparing -> Unit
+                OpeningStage.Preparing -> ""
             }
-            sizeNote()?.let { details += it }
+            details += listOfNotNull(sizeNote(), "${seconds(total)} in total").joinToString(" · ")
             speedLine()?.let { details += it }
-            details += "${seconds(total)} since the player opened"
             openingStatus = OpeningStatus(headline = headline, details = details)
             delay(TickMs)
         }
@@ -246,23 +248,23 @@ internal fun PlayerScreenRuntime.BindOpeningPrepEffects() {
             }
             val cap = MaxPrepareMs - elapsed
             val left = if (bufferLeft == null || picturesLeft == null) null else minOf(maxOf(bufferLeft, picturesLeft), cap)
+            // Fork: at most 3 short lines (time left; video and seek bar; a slow-server note).
             val details = mutableListOf<String>()
             details += if (left == null) {
                 if (elapsed < 1_500L) "Estimating time left… (at most ${seconds(cap)})" else "About ${seconds(cap)} left at most"
             } else {
                 "About ${seconds(left)} left"
             }
-            details += "Video: ${seconds(minOf(ahead, bufferTarget))} of ${seconds(bufferTarget)} buffered" +
-                if (bufferDone) " ✓" else ""
+            val videoPart = "Video ${seconds(minOf(ahead, bufferTarget))} of ${seconds(bufferTarget)}" + if (bufferDone) " ✓" else ""
+            val picturesPart = if (!wantPictures) null else when {
+                pictures == null -> "seek bar starting"
+                pictures.blocked != null -> "seek bar not now (${pictures.blocked})"
+                else -> "seek bar ${pictures.ready} of ${pictures.wanted}" + if (pictures.ready >= pictures.wanted) " ✓" else ""
+            }
             if (wantPictures) {
-                details += when {
-                    pictures == null -> "Seek bar: starting"
-                    pictures.blocked != null -> "Seek bar: not now (${pictures.blocked})"
-                    else -> "Seek bar: ${pictures.ready} of ${pictures.wanted} pictures" + if (pictures.ready >= pictures.wanted) " ✓" else ""
-                }
                 lastPictures = pictures?.let { "${it.ready}/${it.wanted}" + (it.blocked?.let { b -> " ($b)" } ?: "") }
             }
-            sizeNote()?.let { details += it }
+            details += listOfNotNull(videoPart, picturesPart).joinToString(" · ")
             speedLine()?.let { details += it }
             val bufferPart = (minOf(ahead, bufferTarget).toFloat() / bufferTarget.coerceAtLeast(1L))
             val picturePart = if (wantPictures && pictures != null && pictures.blocked == null && pictures.wanted > 0) {
@@ -284,7 +286,30 @@ internal fun PlayerScreenRuntime.BindOpeningPrepEffects() {
                 "video ${seconds(lastAhead)} buffered of ${seconds(bufferTarget)}" +
                 (lastPictures?.let { ", seek bar $it pictures" } ?: ""),
         )
+        // Fork: keep the title up until the video is actually moving (at most 2 s), so there's no
+        // extra spinner while the player wakes up from the pause.
+        openingAwaitingMotion = true
         openingHold = false
+        if (errorMessage == null) {
+            val playMark = TimeSource.Monotonic.markNow()
+            val startPosition = playbackSnapshot.positionMs
+            openingStatus = OpeningStatus(headline = "Starting…", details = emptyList(), progress = 1f)
+            var moved = false
+            while (playMark.elapsedNow().inWholeMilliseconds < MaxWaitForMotionMs && errorMessage == null) {
+                val snapshot = playbackSnapshot
+                if (snapshot.isPlaying && !snapshot.isLoading && snapshot.positionMs > startPosition + 100L) {
+                    moved = true
+                    break
+                }
+                delay(50L)
+            }
+            InAppLogger.info(
+                Tag,
+                if (moved) "video moving ${playMark.elapsedNow().inWholeMilliseconds} ms after play: title screen off"
+                else "video not moving after ${seconds(MaxWaitForMotionMs)}: title screen off anyway",
+            )
+        }
+        openingAwaitingMotion = false
         openingStatus = null
         if (errorMessage == null) initialLoadCompleted = true
     }

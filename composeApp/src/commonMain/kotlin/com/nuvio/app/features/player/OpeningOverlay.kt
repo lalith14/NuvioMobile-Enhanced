@@ -252,14 +252,16 @@ internal fun OpeningOverlay(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    if (details.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        details.forEach { line ->
+                    val detailLines = details.filter { it.isNotBlank() }.take(3)
+                    if (detailLines.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        detailLines.forEach { line ->
                             Text(
                                 text = line,
                                 color = Color.White.copy(alpha = 0.6f),
                                 textAlign = TextAlign.Center,
-                                maxLines = 2,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.labelSmall,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -309,11 +311,15 @@ internal fun OpeningOverlay(
         ) { measurables, constraints ->
             val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
             val artworkContent = measurables[0].measure(looseConstraints)
-            val artworkTop = (constraints.maxHeight - artworkContent.height) / 2
-            val statusTop = artworkTop + artworkContent.height
+            // Fork: the status (with its detail lines) always fits: if the title centred would push it
+            // off the bottom (landscape), the title moves up instead.
             val statusContent = measurables[1].measure(
-                looseConstraints.copy(maxHeight = constraints.maxHeight - statusTop),
+                looseConstraints.copy(maxHeight = (constraints.maxHeight - artworkContent.height).coerceAtLeast(0)),
             )
+            val centredTop = (constraints.maxHeight - artworkContent.height) / 2
+            val artworkTop = minOf(centredTop, constraints.maxHeight - artworkContent.height - statusContent.height)
+                .coerceAtLeast(0)
+            val statusTop = artworkTop + artworkContent.height
             layout(constraints.maxWidth, constraints.maxHeight) {
                 artworkContent.placeRelative((constraints.maxWidth - artworkContent.width) / 2, artworkTop)
                 statusContent.placeRelative((constraints.maxWidth - statusContent.width) / 2, statusTop)

@@ -547,6 +547,8 @@ actual fun PlatformPlayerSurface(
             playbackDrm.mpvDemuxerLavfOptions()
         }
         val playbackSource = moveUrlCredentialsToHeader(sourceUrl, sourceHeaders)
+        // Fork: open at the resume spot directly (the app's own jump afterwards then has nothing to do).
+        bridge.setStartPositionMs(initialPositionMs?.takeIf { it > 0L } ?: 0L)
         bridge.loadFileWithAudio(
             videoUrl = playbackSource.url,
             audioUrl = sourceAudioUrl,

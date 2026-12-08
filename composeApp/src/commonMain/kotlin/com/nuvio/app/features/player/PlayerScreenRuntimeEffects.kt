@@ -1,5 +1,6 @@
 package com.nuvio.app.features.player
 
+import com.nuvio.app.core.logging.InAppLogger
 import com.nuvio.app.core.i18n.localizedSeasonEpisodeCode
 import com.nuvio.app.core.network.NetworkCondition
 import com.nuvio.app.core.network.NetworkStatusRepository
@@ -475,6 +476,13 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
             return@LaunchedEffect
         }
 
+        // Fork: the player may already have opened the file at this spot (iOS opens at the resume
+        // point directly now); don't jump again.
+        if (kotlin.math.abs(playbackSnapshot.positionMs - targetPositionMs) <= 3_000L) {
+            InAppLogger.info("Player", "already at ${targetPositionMs / 1000} s (opened there): no extra jump")
+            initialSeekApplied = true
+            return@LaunchedEffect
+        }
         controller.seekTo(targetPositionMs)
         initialSeekApplied = true
     }

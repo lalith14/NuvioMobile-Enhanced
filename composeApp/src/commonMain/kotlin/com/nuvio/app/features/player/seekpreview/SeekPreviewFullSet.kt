@@ -92,8 +92,22 @@ private const val OpenRequests = 4
 /** Fork: requests counted for checking one lighter copy (its 5 comparison pictures). */
 private const val ChecksPerCopyRequests = 5
 
-/** Fork: pictures for the opening screen: every 10 s within a minute of where you start, plus every 5 minutes, at most this many. */
-private const val OpeningPictures = 30
+/** Fork: pictures the opening screen waits for: the closest ones to where you start (every 10 s, ±30 s). */
+private const val OpeningPictures = 7
+private const val OpeningAroundS = 30
+
+/** Fork: connections opened (in parallel) while the video is still opening, each making one picture near the start. */
+private const val EarlyConnections = 3
+
+/** Fork: a picture taking longer than this is given up for now (tried again later) and the connection reopened. */
+private const val PictureTimeoutMs = 6_000L
+/** ... longer when the picture-maker also has to connect first (TorBox can take up to ~9 s). */
+private const val FirstPictureTimeoutMs = 20_000L
+/** A picture that timed out this many times isn't tried again this session. */
+private const val TimeoutsBeforeSkipping = 2
+
+/** Fork: "caught up" is logged at most this often. */
+private const val CaughtUpLogEveryMs = 60_000L
 
 /** Fork: while pictures come from a 1080p copy, check it still matches the playing file every this many pictures. */
 private const val CopyRecheckEvery = 60
@@ -185,8 +199,12 @@ internal class SeekPreviewFullSet(
     // Fork: picture-maker 1's connection, opened as soon as the player has the link (before the
     // video's length is known), so the first pictures don't wait 3-6 s to connect.
     @Volatile
-    private var prewarmed: SeekPreviewFrameSource? = null
-    private var prewarmJob: Job? = null
+    /** Fork: connections opened early, waiting for a picture-maker to take them. */
+    private val prewarmed = ArrayDeque<SeekPreviewFrameSource>()
+    private val prewarmedLock = SynchronizedObject()
+    private val prewarmJobs = mutableListOf<Job>()
+    private val timeouts = HashMap<Int, Int>()
+    private var lastCaughtUpLog: TimeSource.Monotonic.ValueTimeMark? = null
     private var prewarmStarted = false
 
     @Volatile
@@ -243,8 +261,9 @@ internal class SeekPreviewFullSet(
     }
 
     /**
-     * Fork: opens picture-maker 1's connection and makes the 0 s picture straight away, while the
-     * player is still opening the video. Skipped where the pictures wouldn't run (mobile data etc.).
+     * Fork: opens [EarlyConnections] picture-maker connections at once while the player is still
+     * opening the video (each TorBox connection takes a few seconds), each making one picture where
+     * the video will start. Skipped where the pictures wouldn't run (mobile data etc.).
      */
     fun prewarm() {
         if (prewarmStarted || local || closed) return
@@ -253,32 +272,43 @@ internal class SeekPreviewFullSet(
             InAppLogger.info(Tag, "not warming up early: $reason")
             return
         }
-        prewarmJob = scope.launch(workDispatcher) {
-            val mark = TimeSource.Monotonic.markNow()
-            RequestBudget.add(OpenRequests + 1)
-            val source = runCatching { openSeekPreviewFrameSource(url, headers) }.getOrNull() ?: return@launch
-            val jpeg = runCatching { source.frameJpeg(0L, FullSetWidthPx) }.getOrNull()
-            if (jpeg != null && SeekPreviewDisk.write(setId, "0.jpg", jpeg)) available += 0
-            if (closed) {
-                closeSource(source)
-                return@launch
+        val startS = ((SeekPreviewOpening.startHintMs / 1000L).toInt() / FullSetStepS) * FullSetStepS
+        val seconds = (if (startS > 0) listOf(startS, startS + FullSetStepS, (startS - FullSetStepS).coerceAtLeast(0))
+        else listOf(0, FullSetStepS, FullSetStepS * 2)).distinct().take(EarlyConnections)
+        InAppLogger.info(
+            Tag,
+            "opening ${seconds.size} connections at once while the video opens; first pictures at ${seconds.joinToString { "${it}s" }}",
+        )
+        val opened = TimeSource.Monotonic.markNow()
+        seconds.forEachIndexed { index, second ->
+            prewarmJobs += scope.launch(workDispatcher) {
+                RequestBudget.add(OpenRequests + 1)
+                val source = runCatching { openSeekPreviewFrameSource(url, headers) }.getOrNull() ?: return@launch
+                val jpeg = runCatching { source.frameJpeg(second * 1000L, FullSetWidthPx) }.getOrNull()
+                if (jpeg != null && SeekPreviewDisk.write(setId, "$second.jpg", jpeg)) {
+                    available += second
+                    source.lastFrameMs()?.let { at -> synchronized(frameTimesLock) { frameTimes[second] = at } }
+                }
+                if (closed) {
+                    closeSource(source)
+                    return@launch
+                }
+                synchronized(prewarmedLock) { prewarmed.addLast(source) }
+                InAppLogger.info(
+                    Tag,
+                    "connection ${index + 1} ready early (while the video opens) in ${opened.elapsedNow().inWholeMilliseconds} ms, " +
+                        (if (jpeg != null) "picture at ${second}s" else "no picture") +
+                        (source.lastTimings()?.let { " [$it]" } ?: ""),
+                )
             }
-            prewarmed = source
-            InAppLogger.info(
-                Tag,
-                "connected early (while the video opens) in ${mark.elapsedNow().inWholeMilliseconds} ms" +
-                    (source.lastTimings()?.let { " [$it]" } ?: ""),
-            )
         }
     }
 
     fun stop() {
         closed = true
-        prewarmJob?.cancel()
-        prewarmed?.let { early ->
-            prewarmed = null
-            scope.launch { closeSource(early) }
-        }
+        prewarmJobs.forEach { it.cancel() }
+        val early = synchronized(prewarmedLock) { prewarmed.toList().also { prewarmed.clear() } }
+        early.forEach { source -> scope.launch { closeSource(source) } }
         // Fork: the 1080p-copy search stops with the player (it used to carry on after leaving).
         copyJob?.cancel()
         job?.cancel()
@@ -350,8 +380,8 @@ internal class SeekPreviewFullSet(
         job?.isActive == true && !closed && aliveWorkers > 0 && blockedReason() == null
 
     private suspend fun worker(number: Int) {
-        // Picture-maker 1 takes the connection opened early, if there is one.
-        var source: SeekPreviewFrameSource? = if (number == 1) prewarmed.also { prewarmed = null } else null
+        // Fork: each picture-maker takes a connection opened early, if one is left.
+        var source: SeekPreviewFrameSource? = synchronized(prewarmedLock) { prewarmed.removeFirstOrNull() }
         var openedUrl: String? = if (source != null) url else null
         var failures = 0
         var idleSince: TimeSource.Monotonic.ValueTimeMark? = null
@@ -442,8 +472,11 @@ internal class SeekPreviewFullSet(
                 if (second == null) {
                     // Fork: nothing to do; wait (a drag or watching on can add close-ups) instead of
                     // stopping, and hang up the connection after a while so it costs nothing.
-                    if (!caughtUpLogged && inFlight.isEmpty()) {
+                    if (!caughtUpLogged && inFlight.isEmpty() &&
+                        (lastCaughtUpLog?.elapsedNow()?.inWholeMilliseconds ?: Long.MAX_VALUE) >= CaughtUpLogEveryMs
+                    ) {
                         caughtUpLogged = true
+                        lastCaughtUpLog = TimeSource.Monotonic.markNow()
                         InAppLogger.info(
                             Tag,
                             "caught up after ${started.elapsedNow().inWholeSeconds} s: ${baseLine()}, " +
@@ -472,7 +505,8 @@ internal class SeekPreviewFullSet(
                             source = null
                             if (verbose) InAppLogger.debug(Tag, "worker $number switched to the lighter copy")
                         }
-                        if (source == null) RequestBudget.add(OpenRequests)
+                        val fresh = source == null
+                        if (fresh) RequestBudget.add(OpenRequests)
                         RequestBudget.add(1)
                         val active = source ?: openSeekPreviewFrameSource(wantedUrl, pictureHeaders).also {
                             source = it
@@ -481,7 +515,22 @@ internal class SeekPreviewFullSet(
                             ?: throw IllegalStateException("no frame source for this stream")
                         val fromCopyNow = wantedUrl != url
                         val askMs = second * 1000L + if (fromCopyNow) pictureShiftMs else 0L
-                        val jpeg = active.frameJpeg(askMs.coerceAtLeast(0L), FullSetWidthPx)
+                        // Fork: a stuck picture (once 20 s and 7 MB) is given up after 6 s and tried later.
+                        val limitMs = if (fresh) FirstPictureTimeoutMs else PictureTimeoutMs
+                        val stall = Stall()
+                        val watchdog = scope.launch {
+                            delay(limitMs)
+                            stall.fired = true
+                            runCatching { active.cancel() }
+                        }
+                        val jpeg = try {
+                            active.frameJpeg(askMs.coerceAtLeast(0L), FullSetWidthPx)
+                        } catch (error: Throwable) {
+                            if (stall.fired) throw PictureTimeout(limitMs) else throw error
+                        } finally {
+                            watchdog.cancel()
+                        }
+                        if (stall.fired) throw PictureTimeout(limitMs)
                         if (!fromCopyNow) {
                             active.lastFrameMs()?.let { at -> synchronized(frameTimesLock) { frameTimes[second] = at } }
                         }
@@ -489,6 +538,24 @@ internal class SeekPreviewFullSet(
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
+                } catch (timeout: PictureTimeout) {
+                    val times = queueLock.withLock {
+                        inFlight -= second
+                        val count = (timeouts[second] ?: 0) + 1
+                        timeouts[second] = count
+                        if (count >= TimeoutsBeforeSkipping) failedSeconds += second
+                        count
+                    }
+                    source?.let { closeSource(it) }
+                    source = null
+                    openedUrl = null
+                    InAppLogger.warn(
+                        Tag,
+                        "worker $number: ${second}s took over ${timeout.limitMs / 1000} s, given up " +
+                            (if (times >= TimeoutsBeforeSkipping) "(skipped for this video)" else "for now (tried again later)") +
+                            "; reconnecting",
+                    )
+                    continue
                 } catch (error: Throwable) {
                     queueLock.withLock {
                         inFlight -= second
@@ -691,7 +758,7 @@ internal class SeekPreviewFullSet(
             }
             thermal == 1 && limit > 0 -> { limit = (limit + 1) / 2; reasons += "phone is warm" }
         }
-        val note = "$limit picture-makers (${reasons.joinToString(", ")})"
+        val note = "$limit picture-maker${if (limit == 1) "" else "s"} (${reasons.joinToString(", ")})"
         if (note != lastLimitNote) {
             lastLimitNote = note
             InAppLogger.info(Tag, "using $note")
@@ -871,11 +938,9 @@ internal class SeekPreviewFullSet(
     fun openingStatus(anchorMs: Long): SeekPreviewOpeningStatus? {
         if (durationS <= 0 || job == null) return null
         val anchor = ((anchorMs / 1000L).toInt() / FullSetStepS) * FullSetStepS
-        val grid = fullGrid(durationS)
-        val wanted = LinkedHashSet<Int>()
-        grid.filter { abs(it - anchor) <= FineAroundS }.sortedBy { abs(it - anchor) }.forEach { wanted += it }
-        grid.filter { it % 300 == 0 }.forEach { wanted += it }
-        val target = wanted.take(OpeningPictures)
+        // Fork: only the pictures right around where you start (the rest fill in while you watch).
+        val target = fullGrid(durationS).filter { abs(it - anchor) <= OpeningAroundS }
+            .sortedBy { abs(it - anchor) }.take(OpeningPictures)
         val have = runCatching { target.count { it in available } }.getOrDefault(0)
         val blocked = blockedReason() ?: if (aliveWorkers <= 0) "picture-makers stopped" else null
         return SeekPreviewOpeningStatus(ready = have, wanted = target.size, total = available.size, blocked = blocked)
@@ -1058,3 +1123,12 @@ internal class SeekPreviewFullSet(
 
 /** Fork: seek-bar pictures ready for the opening screen. */
 internal class SeekPreviewOpeningStatus(val ready: Int, val wanted: Int, val total: Int, val blocked: String?)
+
+/** Fork: set when a picture took too long. */
+private class Stall {
+    @kotlin.concurrent.Volatile
+    var fired = false
+}
+
+/** Fork: a picture that took longer than [limitMs]. */
+private class PictureTimeout(val limitMs: Long) : Exception("took longer than ${limitMs / 1000} s")

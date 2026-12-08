@@ -35,6 +35,10 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
     /// normal picture underneath (IPT colours that need Dolby's processing), so its pictures are made
     /// in black and white instead of green and pink.
     private var dolbyVisionProfile = -1
+    /// Fork: Dolby's "compatible picture underneath" id (1/6 = HDR10, 2 = SDR, 4 = HLG), or -1.
+    private var dolbyCompatibility = -1
+    private var dolbyColourLogged = false
+    private var dolbyColourOff = false
     /// Fork: "video chip" when frames come out of VideoToolbox, "software" otherwise (set on the first picture).
     private var decoderKind: String?
     private var hardwareDecoderTried = false
@@ -327,17 +331,23 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
         }
         let codecName = String(cString: avcodec_get_name(parameters.pointee.codec_id))
         let transfer = parameters.pointee.color_trc
+        let hdrFromDolby = Self.dolbyTransfer(profile: Self.dolbyVisionProfile(of: parameters),
+                                              compatibility: Self.dolbyCompatibility(of: parameters))
         let hdr = transfer == AVCOL_TRC_SMPTE2084 ? "HDR10/PQ (tone-mapped)"
-            : transfer == AVCOL_TRC_ARIB_STD_B67 ? "HLG (tone-mapped)" : "SDR"
+            : transfer == AVCOL_TRC_ARIB_STD_B67 ? "HLG (tone-mapped)"
+            : hdrFromDolby == AVCOL_TRC_SMPTE2084 ? "HDR10/PQ from its Dolby Vision settings (the file doesn't say; tone-mapped)"
+            : hdrFromDolby == AVCOL_TRC_ARIB_STD_B67 ? "HLG from its Dolby Vision settings (the file doesn't say; tone-mapped)"
+            : "SDR"
         dolbyVisionProfile = Self.dolbyVisionProfile(of: parameters)
+        dolbyCompatibility = Self.dolbyCompatibility(of: parameters)
         let dolbyVision = dolbyVisionProfile >= 0 ||
             parameters.pointee.codec_tag == Self.fourCC("dvh1") || parameters.pointee.codec_tag == Self.fourCC("dvhe")
         let dolbyNote: String
         if dolbyVisionProfile == 5 {
-            dolbyNote = ", Dolby Vision profile 5 (black-and-white pictures: its colours need Dolby's processing)"
+            dolbyNote = ", Dolby Vision profile 5 (colours worked out from Dolby's own data in each frame)"
         } else if dolbyVision {
             dolbyNote = ", Dolby Vision" + (dolbyVisionProfile >= 0 ? " profile \(dolbyVisionProfile)" : "") +
-                " (colours may be a little off)"
+                (dolbyCompatibility >= 0 ? ".\(dolbyCompatibility)" : "") + " (pictures from its HDR10/HLG/SDR picture underneath)"
         } else {
             dolbyNote = ""
         }
@@ -801,11 +811,17 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
            av_frame_get_side_data(frame, AV_FRAME_DATA_DOVI_METADATA) != nil {
             dolbyVisionProfile = 5
             videoDescription = (videoDescription ?? "") +
-                ", Dolby Vision found in the frames with no normal picture underneath (black-and-white pictures)"
+                ", Dolby Vision found in the frames with no normal picture underneath (profile 5: colours from Dolby's data)"
         }
         if dolbyVisionProfile == 5 {
+            // Fork: real colours using Dolby's per-frame instructions; black and white if they're missing.
+            if !dolbyColourOff, let colour = dolbyColourJpegData(from: frame, width: Int(targetWidth), height: Int(targetHeight)) {
+                return colour
+            }
             return greyJpegData(from: frame, width: targetWidth, height: targetHeight)
         }
+        // Fork: Dolby Vision 7/8 files often don't say they're HDR; their Dolby settings do.
+        let dolbyTransfer = Self.dolbyTransfer(profile: dolbyVisionProfile, compatibility: dolbyCompatibility)
 
         guard let scaler = sws_getContext(
             sourceWidth,
@@ -824,7 +840,8 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
         }
         defer { sws_freeContext(scaler) }
 
-        let wideGamut = frame.pointee.colorspace == AVCOL_SPC_BT2020_NCL || frame.pointee.colorspace == AVCOL_SPC_BT2020_CL
+        let wideGamut = frame.pointee.colorspace == AVCOL_SPC_BT2020_NCL || frame.pointee.colorspace == AVCOL_SPC_BT2020_CL ||
+            (dolbyTransfer != AVCOL_TRC_UNSPECIFIED && frame.pointee.colorspace == AVCOL_SPC_UNSPECIFIED)
         let colorspace = wideGamut ? Self.swsColorspaceBt2020
             : (sourceHeight >= 720 ? Self.swsColorspaceItu709 : Self.swsColorspaceItu601)
         if let coefficients = sws_getCoefficients(colorspace) {
@@ -847,7 +864,10 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
 
         // Fork: HDR (PQ / HLG) frames look grey and washed out as plain 8-bit; map them to normal
         // brightness and contrast, like the picture on screen.
-        let transfer = frame.pointee.color_trc
+        var transfer = frame.pointee.color_trc
+        if transfer != AVCOL_TRC_SMPTE2084, transfer != AVCOL_TRC_ARIB_STD_B67, dolbyTransfer != AVCOL_TRC_UNSPECIFIED {
+            transfer = dolbyTransfer
+        }
         if transfer == AVCOL_TRC_SMPTE2084 || transfer == AVCOL_TRC_ARIB_STD_B67 {
             Self.applyTable(
                 pixels,
@@ -884,6 +904,247 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
             }
         }
         return -1
+    }
+
+    /// Fork: Dolby's compatibility id (8th byte of the Dolby configuration), or -1.
+    private static func dolbyCompatibility(of parameters: UnsafeMutablePointer<AVCodecParameters>) -> Int {
+        let count = Int(parameters.pointee.nb_coded_side_data)
+        guard count > 0, let entries = parameters.pointee.coded_side_data else { return -1 }
+        for index in 0..<count {
+            let entry = entries[index]
+            if entry.type == AV_PKT_DATA_DOVI_CONF, entry.size >= 8, let data = entry.data {
+                return Int(data[7])
+            }
+        }
+        return -1
+    }
+
+    /// Fork: the HDR kind of a Dolby Vision 7/8 file's picture underneath (when the file itself doesn't
+    /// say): 7, 8.1 and 8.6 are HDR10 (PQ), 8.4 is HLG. Unspecified otherwise.
+    private static func dolbyTransfer(profile: Int, compatibility: Int) -> AVColorTransferCharacteristic {
+        switch (profile, compatibility) {
+        case (7, _), (8, 1), (8, 6): return AVCOL_TRC_SMPTE2084
+        case (8, 4): return AVCOL_TRC_ARIB_STD_B67
+        default: return AVCOL_TRC_UNSPECIFIED
+        }
+    }
+
+    /// Reads [count] elements of a C array (imported as a tuple).
+    private static func elements<Tuple, Element>(_ tuple: Tuple, _ type: Element.Type, _ count: Int) -> [Element] {
+        withUnsafeBytes(of: tuple) { raw in
+            (0..<count).map { raw.load(fromByteOffset: $0 * MemoryLayout<Element>.stride, as: Element.self) }
+        }
+    }
+
+    private static func ratio(_ value: AVRational) -> Double {
+        value.den == 0 ? 0 : Double(value.num) / Double(value.den)
+    }
+
+    /// One component's reshaping curve from Dolby's data, in plain numbers.
+    private struct DolbyCurve {
+        var pivots: [Double] = []
+        var isMMR: [Bool] = []
+        var poly: [Double] = []      // piece * 3 + power
+        var mmrOrder: [Int] = []
+        var mmrConstant: [Double] = []
+        var mmr: [Double] = []       // piece * 21 + (order - 1) * 7 + term
+    }
+
+    /// PQ signal (0-1) -> light (0-1 = 0-10000 nits), 4096 steps.
+    private static let pqToLight: [Double] = (0..<4096).map { index in
+        let signal = Double(index) / 4095
+        let m1 = 2610.0 / 16384.0, m2 = 2523.0 / 4096.0 * 128.0
+        let c1 = 3424.0 / 4096.0, c2 = 2413.0 / 4096.0 * 32.0, c3 = 2392.0 / 4096.0 * 32.0
+        let p = pow(signal, 1 / m2)
+        return pow(max(p - c1, 0) / (c2 - c3 * p), 1 / m1)
+    }
+
+    /// Normal-picture light (0-1) -> 8-bit gamma value, 4096 steps.
+    private static let lightToGamma: [UInt8] = (0..<4096).map { index in
+        UInt8(min(255, max(0, (pow(Double(index) / 4095, 1 / 2.2) * 255).rounded())))
+    }
+
+    /**
+     * Fork: a colour picture for Dolby Vision profile 5. Its picture is stored in Dolby's IPT colours,
+     * which look green and pink if shown as normal video. Like the player does, this uses Dolby's
+     * instructions carried in each frame: reshape each channel (curves), turn IPT into LMS light,
+     * then into normal RGB colours and brightness. Nil if the frame has no Dolby data or an unusual
+     * pixel layout (then the picture is black and white).
+     */
+    private func dolbyColourJpegData(from frame: UnsafeMutablePointer<AVFrame>, width: Int, height: Int) -> Data? {
+        let format = frame.pointee.format
+        let tenBit = format == AV_PIX_FMT_P010LE.rawValue
+        guard tenBit || format == AV_PIX_FMT_NV12.rawValue else {
+            noteDolbyColour("not used: unusual pixel layout \(format)", off: true)
+            return nil
+        }
+        guard let side = av_frame_get_side_data(frame, AV_FRAME_DATA_DOVI_METADATA), let rawData = side.pointee.data else {
+            noteDolbyColour("not used: this frame carries no Dolby colour data (black and white instead)", off: false)
+            return nil
+        }
+        guard let lumaPlane = frame.pointee.data.0, let chromaPlane = frame.pointee.data.1 else { return nil }
+        let start = Date()
+        let base = UnsafeRawPointer(rawData)
+        let meta = base.assumingMemoryBound(to: AVDOVIMetadata.self).pointee
+        let header = (base + meta.header_offset).assumingMemoryBound(to: AVDOVIRpuDataHeader.self).pointee
+        let mapping = (base + meta.mapping_offset).assumingMemoryBound(to: AVDOVIDataMapping.self).pointee
+        let colour = (base + meta.color_offset).assumingMemoryBound(to: AVDOVIColorMetadata.self).pointee
+
+        let bitDepth = max(8, min(16, Int(header.bl_bit_depth)))
+        let pivotScale = 1.0 / Double((1 << bitDepth) - 1)
+        let coefScale = 1.0 / Double(1 << Int(min(header.coef_log2_denom, 62)))
+        let rawCurves = Self.elements(mapping.curves, AVDOVIReshapingCurve.self, 3)
+        var curves: [DolbyCurve] = []
+        for raw in rawCurves {
+            var curve = DolbyCurve()
+            let pieces = max(1, min(Int(raw.num_pivots), 9) - 1)
+            curve.pivots = Self.elements(raw.pivots, UInt16.self, 9).prefix(pieces + 1).map { Double($0) * pivotScale }
+            let methods = Self.elements(raw.mapping_idc, AVDOVIMappingMethod.self, 8)
+            let polyOrder = Self.elements(raw.poly_order, UInt8.self, 8)
+            let polyCoef = Self.elements(raw.poly_coef, Int64.self, 24)
+            let mmrOrder = Self.elements(raw.mmr_order, UInt8.self, 8)
+            let mmrConstant = Self.elements(raw.mmr_constant, Int64.self, 8)
+            let mmrCoef = Self.elements(raw.mmr_coef, Int64.self, 168)
+            for piece in 0..<pieces {
+                let isMMR = methods[piece].rawValue == AV_DOVI_MAPPING_MMR.rawValue
+                curve.isMMR.append(isMMR)
+                for power in 0..<3 {
+                    curve.poly.append(power <= Int(polyOrder[piece]) ? Double(polyCoef[piece * 3 + power]) * coefScale : 0)
+                }
+                curve.mmrOrder.append(max(1, min(3, Int(mmrOrder[piece]))))
+                curve.mmrConstant.append(Double(mmrConstant[piece]) * coefScale)
+                for index in 0..<21 { curve.mmr.append(Double(mmrCoef[piece * 21 + index]) * coefScale) }
+            }
+            curves.append(curve)
+        }
+        guard curves.count == 3 else { return nil }
+        let nonlinear = Self.elements(colour.ycc_to_rgb_matrix, AVRational.self, 9).map(Self.ratio)
+        let offset = Self.elements(colour.ycc_to_rgb_offset, AVRational.self, 3).map(Self.ratio)
+        let toLms = Self.elements(colour.rgb_to_lms_matrix, AVRational.self, 9).map(Self.ratio)
+        // BT.2020 LMS -> RGB (Hunt-Pointer-Estevez, no crosstalk), as the player uses; then BT.2020 -> BT.709.
+        let lmsToRgb: [Double] = [3.06441879, -2.16597676, 0.10155818,
+                                  -0.65612108, 1.78554118, -0.12943749,
+                                  0.01736321, -0.04725154, 1.03004253]
+        let wideToNormal: [Double] = [1.6605, -0.5876, -0.0728,
+                                      -0.1246, 1.1329, -0.0083,
+                                      -0.0182, -0.1006, 1.1187]
+        func multiply(_ a: [Double], _ b: [Double]) -> [Double] {
+            var out = [Double](repeating: 0, count: 9)
+            for row in 0..<3 { for col in 0..<3 { for k in 0..<3 { out[row * 3 + col] += a[row * 3 + k] * b[k * 3 + col] } } }
+            return out
+        }
+        let toRgb = multiply(wideToNormal, multiply(lmsToRgb, toLms))
+        let maxPq = Int(colour.source_max_pq)
+        let peakNits = maxPq > 0 ? Self.pqToLight[min(4095, maxPq)] * 10000 : 1000
+        let peak = max(400, min(4000, peakNits)) / 203
+        let peakSquared = peak * peak
+
+        func reshape(_ curve: DolbyCurve, _ component: Int, _ s: (Double, Double, Double)) -> Double {
+            let own = component == 0 ? s.0 : (component == 1 ? s.1 : s.2)
+            let pivots = curve.pivots
+            let low = pivots.first ?? 0
+            let high = pivots.last ?? 1
+            let x = min(max(own, low), high)
+            var piece = 0
+            var index = curve.isMMR.count - 1
+            while index > 0 {
+                if x >= pivots[index] { piece = index; break }
+                index -= 1
+            }
+            let result: Double
+            if curve.isMMR[piece] {
+                let y = s.0, u = s.1, v = s.2
+                let t0 = y, t1 = u, t2 = v, t3 = y * u, t4 = y * v, t5 = u * v, t6 = y * u * v
+                var p0 = t0, p1 = t1, p2 = t2, p3 = t3, p4 = t4, p5 = t5, p6 = t6
+                var value = curve.mmrConstant[piece]
+                let coefficients = curve.mmr
+                for order in 0..<curve.mmrOrder[piece] {
+                    let base = piece * 21 + order * 7
+                    value += coefficients[base] * p0 + coefficients[base + 1] * p1 + coefficients[base + 2] * p2 +
+                        coefficients[base + 3] * p3 + coefficients[base + 4] * p4 + coefficients[base + 5] * p5 +
+                        coefficients[base + 6] * p6
+                    p0 *= t0; p1 *= t1; p2 *= t2; p3 *= t3; p4 *= t4; p5 *= t5; p6 *= t6
+                }
+                result = value
+            } else {
+                let base = piece * 3
+                result = curve.poly[base] + curve.poly[base + 1] * x + curve.poly[base + 2] * x * x
+            }
+            return min(1, max(0, result))
+        }
+
+        let sourceWidth = Int(frame.pointee.width)
+        let sourceHeight = Int(frame.pointee.height)
+        let lumaStride = Int(frame.pointee.linesize.0)
+        let chromaStride = Int(frame.pointee.linesize.1)
+        let maxCode = tenBit ? 1023.0 : 255.0
+        let bytesPerRow = width * 4
+        var pixels = [UInt8](repeating: 255, count: bytesPerRow * height)
+        Self.pqToLight.withUnsafeBufferPointer { pq in
+            Self.lightToGamma.withUnsafeBufferPointer { gamma in
+                pixels.withUnsafeMutableBufferPointer { out in
+                    for row in 0..<height {
+                        let sy = min(sourceHeight - 1, row * sourceHeight / height)
+                        for column in 0..<width {
+                            let sx = min(sourceWidth - 1, column * sourceWidth / width)
+                            let ySample: Double, uSample: Double, vSample: Double
+                            if tenBit {
+                                let lumaRow = UnsafeRawPointer(lumaPlane + sy * lumaStride)
+                                let chromaRow = UnsafeRawPointer(chromaPlane + (sy / 2) * chromaStride)
+                                ySample = Double(lumaRow.load(fromByteOffset: sx * 2, as: UInt16.self) >> 6)
+                                uSample = Double(chromaRow.load(fromByteOffset: (sx / 2) * 4, as: UInt16.self) >> 6)
+                                vSample = Double(chromaRow.load(fromByteOffset: (sx / 2) * 4 + 2, as: UInt16.self) >> 6)
+                            } else {
+                                ySample = Double(lumaPlane[sy * lumaStride + sx])
+                                uSample = Double(chromaPlane[(sy / 2) * chromaStride + (sx / 2) * 2])
+                                vSample = Double(chromaPlane[(sy / 2) * chromaStride + (sx / 2) * 2 + 1])
+                            }
+                            let s = (ySample / maxCode, uSample / maxCode, vSample / maxCode)
+                            let i = reshape(curves[0], 0, s) - offset[0]
+                            let p = reshape(curves[1], 1, s) - offset[1]
+                            let t = reshape(curves[2], 2, s) - offset[2]
+                            let l0 = pq[Int(min(1, max(0, nonlinear[0] * i + nonlinear[1] * p + nonlinear[2] * t)) * 4095)]
+                            let l1 = pq[Int(min(1, max(0, nonlinear[3] * i + nonlinear[4] * p + nonlinear[5] * t)) * 4095)]
+                            let l2 = pq[Int(min(1, max(0, nonlinear[6] * i + nonlinear[7] * p + nonlinear[8] * t)) * 4095)]
+                            let target = (row * width + column) * 4
+                            for channel in 0..<3 {
+                                let linear = (toRgb[channel * 3] * l0 + toRgb[channel * 3 + 1] * l1 +
+                                    toRgb[channel * 3 + 2] * l2) * 10000 / 203
+                                let positive = max(0, linear)
+                                let mapped = positive * (1 + positive / peakSquared) / (1 + positive)
+                                // BGRA: channel 0 (red) goes to byte 2.
+                                out[target + 2 - channel] = gamma[Int(min(1, max(0, mapped)) * 4095)]
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData),
+              let image = CGImage(
+                  width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bytesPerRow,
+                  space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue),
+                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+              ) else { return nil }
+        let data = UIImage(cgImage: image).jpegData(compressionQuality: 0.82)
+        if !dolbyColourLogged {
+            dolbyColourLogged = true
+            let kinds = curves.map { curve in curve.isMMR.contains(true) ? "MMR" : "curve" }.joined(separator: "/")
+            InAppLogBridge.shared.info(
+                tag: "Player/SeekPreview/Dolby",
+                message: "Dolby Vision 5 picture in colour from the frame's own data in \(Int(Date().timeIntervalSince(start) * 1000)) ms " +
+                    "(\(tenBit ? 10 : 8)-bit, reshaping \(kinds), \(curves[0].isMMR.count) pieces, peak \(Int(peakNits)) nits)"
+            )
+        }
+        return data
+    }
+
+    private func noteDolbyColour(_ message: String, off: Bool) {
+        if off { dolbyColourOff = true }
+        guard !dolbyColourLogged else { return }
+        dolbyColourLogged = true
+        InAppLogBridge.shared.info(tag: "Player/SeekPreview/Dolby", message: "Dolby Vision 5 colour pictures \(message)")
     }
 
     /// Fork: a black-and-white picture from the brightness channel (Dolby Vision profile 5), with the

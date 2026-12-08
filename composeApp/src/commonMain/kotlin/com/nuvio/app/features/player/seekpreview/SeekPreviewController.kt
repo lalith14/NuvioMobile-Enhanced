@@ -67,6 +67,8 @@ internal class SeekPreviewController(
     private val headers: Map<String, String>,
     /** Fork: the movie/episode (Reuse last link key), so its whole-movie pictures live as long as the link. */
     private val contentKey: String? = null,
+    /** Fork: where the video will start (resume point), for the connections opened early. */
+    startHintMs: Long = 0L,
 ) {
     @OptIn(ExperimentalCoroutinesApi::class)
     private val decodeDispatcher = Dispatchers.IO.limitedParallelism(1)
@@ -126,6 +128,7 @@ internal class SeekPreviewController(
 
     init {
         // Fork: connect for the seek-bar pictures while the player is still opening the video.
+        SeekPreviewOpening.startHintMs = startHintMs.coerceAtLeast(0L)
         fullSet?.prewarm()
         SeekPreviewOpening.current = this
     }
@@ -600,9 +603,10 @@ internal fun rememberSeekPreviewController(
     url: String?,
     headers: Map<String, String>,
     contentKey: String? = null,
+    startHintMs: Long = 0L,
 ): SeekPreviewController? {
     val controller = remember(url, headers) {
-        url?.let { SeekPreviewController(it, headers, contentKey) }
+        url?.let { SeekPreviewController(it, headers, contentKey, startHintMs) }
     }
     DisposableEffect(controller) {
         onDispose { controller?.dispose() }
@@ -614,4 +618,8 @@ internal fun rememberSeekPreviewController(
 internal object SeekPreviewOpening {
     @kotlin.concurrent.Volatile
     var current: SeekPreviewController? = null
+
+    /** Where the video will start (resume point), so the early connections make pictures there. */
+    @kotlin.concurrent.Volatile
+    var startHintMs: Long = 0L
 }

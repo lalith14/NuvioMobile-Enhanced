@@ -113,6 +113,8 @@ interface NuvioPlayerBridge {
     fun networkSpeedBytesPerSecond(): Long
     /** Fork: video downloaded ahead of the playing position in ms (mpv demuxer-cache-duration), or -1. */
     fun bufferedAheadMs(): Long
+    /** Fork: where the next loaded file starts (ms, 0 = beginning), so a resume opens there directly. */
+    fun setStartPositionMs(positionMs: Long)
     fun getBufferedMs(): Long
     fun getPlaybackSpeed(): Float
     fun getVideoWidth(): Int

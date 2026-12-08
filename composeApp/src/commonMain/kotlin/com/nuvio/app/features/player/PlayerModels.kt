@@ -249,7 +249,9 @@ enum class IosHardwareDecoderMode(
     val mpvValue: String,
     val label: String,
 ) {
-    Auto("auto", "Auto"),
+    // Fork: try the iPhone's video chip first (plain "auto" tried Vulkan decoding first, which the
+    // iPhone doesn't have: an error and a small delay at every start), then mpv's own choice.
+    Auto("videotoolbox,auto", "Auto"),
     VideoToolbox("videotoolbox", "VideoToolbox"),
     Off("no", "Off"),
 }

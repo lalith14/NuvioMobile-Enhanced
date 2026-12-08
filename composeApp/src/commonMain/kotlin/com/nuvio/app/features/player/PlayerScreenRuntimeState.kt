@@ -201,6 +201,8 @@ internal class PlayerScreenRuntime(
     /** Fork: the video is open and the opening screen is preparing (counts as started for the source timeout). */
     var openingPrepStarted by mutableStateOf(false)
     var openingPlayNowRequested by mutableStateOf(false)
+    /** Fork: "play" was given; the title stays up until the video moves (at most 2 s). */
+    var openingAwaitingMotion by mutableStateOf(false)
     /** Fork: what the opening screen says (why it's loading, how long so far and how long is left). */
     var openingStatus by mutableStateOf<OpeningStatus?>(null)
     var isMiniPresentation by mutableStateOf(false)

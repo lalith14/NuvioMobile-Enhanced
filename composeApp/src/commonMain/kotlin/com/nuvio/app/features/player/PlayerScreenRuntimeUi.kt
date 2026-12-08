@@ -377,7 +377,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
                         if (!active.value || !updatePlaybackSnapshot(snapshot, playbackKey)) return@PlatformPlayerSurface
                         checkAutoSubtitleRewindWatermark(snapshot.positionMs)
                         refreshAudioTracksIfChanged()
-                        if (!snapshot.isLoading && !openingHold) initialLoadCompleted = true
+                        if (!snapshot.isLoading && !openingHold && !openingAwaitingMotion) initialLoadCompleted = true
                         if (snapshot.isPlaying && !snapshot.isLoading) UsenetPlayback.onFirstFrame(activeSourceUrl)
                         if (snapshot.isEnded) {
                             shouldPlay = false
@@ -524,6 +524,7 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
                 episode = activeEpisodeNumber,
             )
         },
+        startHintMs = activeInitialPositionMs,
     )
     // Fork: for 4K films the seek-bar pictures may come from a cached 1080p copy in this title's sources.
     DisposableEffect(seekPreview, activeVideoId) {

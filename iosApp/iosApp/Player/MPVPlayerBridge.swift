@@ -274,6 +274,7 @@ final class MPVPlayerBridgeImpl: NSObject, NuvioPlayerBridge {
     func getPositionMs() -> Int64 { return playerVC?.positionMs ?? 0 }
     func networkSpeedBytesPerSecond() -> Int64 { return playerVC?.networkSpeedBytesPerSecond ?? -1 }
     func bufferedAheadMs() -> Int64 { return playerVC?.bufferedAheadMs ?? -1 }
+    func setStartPositionMs(positionMs: Int64) { ensurePlayerViewController().pendingStartMs = positionMs }
     func getBufferedMs() -> Int64 { return playerVC?.bufferedMs ?? 0 }
     func getPlaybackSpeed() -> Float { playerVC?.currentSpeed ?? 1.0 }
     func getVideoWidth() -> Int32 { Int32(playerVC?.currentVideoWidth ?? 0) }
@@ -567,6 +568,8 @@ final class MPVPlayerViewController: UIViewController {
     var bufferedMs: Int64 = 0
     /// Fork: video downloaded ahead of the playing position (demuxer-cache-duration), or -1.
     var bufferedAheadMs: Int64 = -1
+    /// Fork: where the next file should start (resume), so mpv opens it there instead of at 0:00 and jumping.
+    var pendingStartMs: Int64 = 0
     var currentSpeed: Float = 1.0
     var currentErrorMessage: String {
         errorStateLock.lock()
@@ -1290,6 +1293,13 @@ final class MPVPlayerViewController: UIViewController {
         invalidateMediaInfoCache()
         isFileLoaded = false
         startupSubtitles = request.subtitles
+        // Fork: open straight at the resume spot (before, it opened at 0:00, read the start, then jumped).
+        let startMs = pendingStartMs
+        pendingStartMs = 0
+        setStringProperty("start", startMs > 0 ? String(format: "%.3f", Double(startMs) / 1000) : "none")
+        if startMs > 0 {
+            InAppLogBridge.shared.info(tag: "MPV/iOS", message: "opening at \(startMs / 1000) s (where you left off) instead of 0:00")
+        }
         command("loadfile", args: [request.urlString, "replace"])
         if let audioUrl = request.audioUrl, !audioUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
@@ -1717,6 +1727,8 @@ final class MPVPlayerViewController: UIViewController {
             guard let self, self.mpvGeneration == coreGeneration else { return }
             guard self.mpv != nil, let path = self.getString("path") else { return }
             let pos = self.getDouble("time-pos")
+            // Fork: reopen at the same spot directly.
+            self.setStringProperty("start", pos > 1 ? String(format: "%.3f", pos) : "none")
             self.command("loadfile", args: [path, "replace"])
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                 self?.command("seek", args: [String(format: "%.3f", pos), "absolute"])
