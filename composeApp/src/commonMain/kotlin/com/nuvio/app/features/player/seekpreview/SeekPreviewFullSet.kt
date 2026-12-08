@@ -7,6 +7,8 @@ import com.nuvio.app.core.ui.smooth.SmoothnessReason
 import com.nuvio.app.features.downloads.DownloadNetworkGuard
 import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.streams.StreamLinkCacheRepository
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -77,6 +79,13 @@ private const val IdleHangUpMs = 20_000L
 private const val SettleBeforeStartMs = 10_000L
 private const val Tag = "Player/SeekPreview/Full"
 
+/** Fork: requests counted for opening a picture-maker (header and index reads). */
+private const val OpenRequests = 4
+
+/** Fork: after the server says "too many requests": wait 2 s, doubling up to 30 s, then 1 picture-maker. */
+private const val RateLimitFirstWaitMs = 2_000L
+private const val RateLimitMaxWaitMs = 30_000L
+
 /**
  * Fork: the movie's seek-bar pictures, made in the background (Netflix-style) and kept on the
  * phone as long as the app remembers the link for this movie/episode ("Reuse last link").
@@ -136,6 +145,12 @@ internal class SeekPreviewFullSet(
     private var pictureMsTotal = 0L
     private val verbose: Boolean get() = SmoothnessMode.seekPreviewDebug
     private var smoothSince: TimeSource.Monotonic.ValueTimeMark? = null
+    @Volatile
+    private var backoffUntilMs = 0L
+    @Volatile
+    private var rateLimited = false
+    private var rateLimitHits = 0
+    private var budgetHoldLogged = false
     private var settled = false
 
     @Volatile
@@ -270,6 +285,25 @@ internal class SeekPreviewFullSet(
                     InAppLogger.info(Tag, "carrying on (${available.size} saved)")
                     lastPause = null
                 }
+                // Fork: stay clear of the server's request limit (TorBox blocks a server for 5 minutes
+                // after roughly 740-880 requests in 5 minutes, and that would stop the video too).
+                val budgetWaitMs = maxOf(RequestBudget.waitMs(), backoffUntilMs - nowMs())
+                if (budgetWaitMs > 0L) {
+                    if (!budgetHoldLogged) {
+                        budgetHoldLogged = true
+                        InAppLogger.info(
+                            Tag,
+                            if (backoffUntilMs > nowMs()) "server said too many requests: waiting ${budgetWaitMs / 1000} s"
+                            else "near the server's request limit (${RequestBudget.count()} requests in 5 min): waiting ${budgetWaitMs / 1000} s",
+                        )
+                    }
+                    delay(minOf(budgetWaitMs, PausePollMs * 3))
+                    continue
+                }
+                if (budgetHoldLogged) {
+                    budgetHoldLogged = false
+                    InAppLogger.info(Tag, "carrying on after the request wait (${RequestBudget.count()} requests in 5 min)")
+                }
                 // Fork: fewer picture-makers for 4K/HDR, once the bar is covered, and when the phone is warm.
                 val limit = workerLimit()
                 if (number > limit) {
@@ -335,6 +369,8 @@ internal class SeekPreviewFullSet(
                 val mark = TimeSource.Monotonic.markNow()
                 val result = try {
                     withContext(workDispatcher) {
+                        if (source == null) RequestBudget.add(OpenRequests)
+                        RequestBudget.add(1)
                         val active = source ?: openSeekPreviewFrameSource(url, headers).also { source = it }
                             ?: throw IllegalStateException("no frame source for this stream")
                         val jpeg = active.frameJpeg(second * 1000L, FullSetWidthPx)
@@ -349,6 +385,20 @@ internal class SeekPreviewFullSet(
                     }
                     failures++
                     skippedErrors++
+                    if (isRateLimit(error.message)) {
+                        rateLimitHits++
+                        rateLimited = true
+                        val wait = minOf(RateLimitFirstWaitMs shl (rateLimitHits - 1).coerceAtMost(4), RateLimitMaxWaitMs)
+                        backoffUntilMs = nowMs() + wait
+                        InAppLogger.warn(
+                            Tag,
+                            "server refused with too many requests (hit $rateLimitHits, ${RequestBudget.count()} requests in 5 min): " +
+                                "waiting ${wait / 1000} s, then 1 picture-maker",
+                        )
+                        queueLock.withLock { failedSeconds -= second }
+                        failures = 0
+                        continue
+                    }
                     InAppLogger.warn(
                         Tag,
                         "worker $number: ${second}s failed after ${mark.elapsedNow().inWholeMilliseconds} ms: ${error.message}" +
@@ -367,6 +417,7 @@ internal class SeekPreviewFullSet(
                     return
                 }
                 failures = 0
+                rateLimitHits = 0
                 val tookMs = mark.elapsedNow().inWholeMilliseconds
                 if (!describedVideo) {
                     describedVideo = true
@@ -424,7 +475,7 @@ internal class SeekPreviewFullSet(
             InAppLogger.info(
                 Tag,
                 "progress: ${available.size} saved (${baseLine()}), ${started.elapsedNow().inWholeSeconds} s" +
-                    "${averageNote()}, centred on ${planAnchorS}s",
+                    "${averageNote()}, centred on ${planAnchorS}s, ${RequestBudget.count()} server requests in 5 min",
             )
         }
     }
@@ -497,6 +548,10 @@ internal class SeekPreviewFullSet(
             limit = CoveredWorkers
             reasons += "bar already covered, filling gaps gently"
         }
+        if (rateLimited) {
+            limit = 1
+            reasons += "server said too many requests earlier"
+        }
         when {
             thermal >= 2 -> { limit = 1; reasons += "phone is hot" }
             thermal == 1 -> { limit = (limit + 1) / 2; reasons += "phone is warm" }
@@ -558,6 +613,58 @@ internal class SeekPreviewFullSet(
         if (SeekPreviewDisk.read(setId, "meta.txt") != null) return
         val text = "content=${contentKey.orEmpty()}\nlink=$linkKey\nlocal=$local\ncreated=${nowMs()}\nduration=$durationS\n"
         SeekPreviewDisk.write(setId, "meta.txt", text.encodeToByteArray())
+    }
+
+    private fun isRateLimit(message: String?): Boolean {
+        val text = message ?: return false
+        return text.contains("429") || text.contains("Too Many", ignoreCase = true) || text.contains("5XX") || text.contains("503")
+    }
+
+    /**
+     * Fork: picture requests to the server over the last 5 minutes, for every video together. A
+     * picture is about one request; opening a picture-maker reads the header and index (a few more).
+     * Holds new pictures at [HoldAt], well under TorBox's block (about 740-880), leaving room for the
+     * video's own requests. Normal films never get there.
+     */
+    private object RequestBudget {
+        private const val WindowMs = 5 * 60_000L
+        private const val HoldAt = 650
+        private val lock = SynchronizedObject()
+        private val stamps = ArrayDeque<Pair<Long, Int>>()
+        private var total = 0
+        private var lastLoggedHundred = 0
+
+        fun add(weight: Int) {
+            synchronized(lock) { addLocked(weight) }
+        }
+
+        private fun addLocked(weight: Int) {
+            trim()
+            stamps.addLast(nowMs() to weight)
+            total += weight
+            val hundred = total / 100
+            if (hundred > lastLoggedHundred) {
+                lastLoggedHundred = hundred
+                InAppLogger.info(Tag, "server requests for seek-bar pictures: $total in the last 5 min")
+            } else if (hundred < lastLoggedHundred) {
+                lastLoggedHundred = hundred
+            }
+        }
+
+        fun count(): Int = synchronized(lock) { trim(); total }
+
+        /** How long to wait before the next picture, or 0. */
+        fun waitMs(): Long = synchronized(lock) {
+            trim()
+            if (total < HoldAt) return@synchronized 0L
+            val oldest = stamps.firstOrNull()?.first ?: return@synchronized 0L
+            (oldest + WindowMs - nowMs()).coerceAtLeast(1_000L)
+        }
+
+        private fun trim() {
+            val cutoff = nowMs() - WindowMs
+            while (stamps.isNotEmpty() && stamps.first().first < cutoff) total -= stamps.removeFirst().second
+        }
     }
 
     companion object {
