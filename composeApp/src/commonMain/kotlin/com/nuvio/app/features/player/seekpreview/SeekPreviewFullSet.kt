@@ -72,6 +72,9 @@ private const val BaseStepS = 30
 /** ...plus every 10 s this far each way around where you're playing or dragging. */
 private const val FineAroundS = 60
 
+/** Fork: while dragging, every 30 s this far each way around the finger comes first. */
+private const val FingerCoarseAroundS = 120
+
 /** Fork: with nothing to do, a picture-maker checks again this often, and hangs up after this long idle. */
 private const val IdlePollMs = 1_000L
 private const val IdleHangUpMs = 20_000L
@@ -105,6 +108,9 @@ private const val PictureTimeoutMs = 6_000L
 private const val FirstPictureTimeoutMs = 20_000L
 /** A picture that timed out this many times isn't tried again this session. */
 private const val TimeoutsBeforeSkipping = 2
+
+/** Fork: bump when pictures come out differently, so old saved ones are made again. */
+private const val PictureStyle = "v2"
 
 /** Fork: "caught up" is logged at most this often. */
 private const val CaughtUpLogEveryMs = 60_000L
@@ -142,7 +148,9 @@ internal class SeekPreviewFullSet(
     private val local = url.startsWith("file:") || url.startsWith("/")
     private val urlKey = url.substringBefore('?').substringBefore('#')
     private val linkKey: String = contentKey?.let { key -> rememberedLink(key)?.let(::linkIdentity) }.orEmpty()
-    val setId: String = hash64("${contentKey.orEmpty()}|$urlKey|$linkKey")
+    // Fork: "v2" = pictures made the new way (Dolby Vision 5 in colour, Dolby Vision 7/8 as HDR). Older
+    // sets (black-and-white or washed-out Dolby pictures) aren't reused; the clean-up removes them.
+    val setId: String = hash64("$PictureStyle|${contentKey.orEmpty()}|$urlKey|$linkKey")
 
     private val available = HashSet<Int>()
     private val decoded = LinkedHashMap<Int, ImageBitmap>()
@@ -331,12 +339,16 @@ internal class SeekPreviewFullSet(
 
     private var lastFingerRefocus = TimeSource.Monotonic.markNow().minus(kotlin.time.Duration.parse("10s"))
 
+    @kotlin.concurrent.Volatile
+    private var wantedByFinger = false
+
     private fun refocus(positionMs: Long, thresholdS: Int, why: String): Boolean {
         if (closed) return false
         val second = (positionMs / 1000L).toInt()
         val current = if (wantedAnchorS >= 0) wantedAnchorS else planAnchorS
         if (abs(second - current) < thresholdS) return false
         wantedAnchorS = second
+        wantedByFinger = why == "finger"
         if (verbose) InAppLogger.debug(Tag, "$why at ${second}s: making pictures around there first (${available.size} saved)")
         return true
     }
@@ -458,7 +470,7 @@ internal class SeekPreviewFullSet(
                     val wanted = wantedAnchorS
                     if (wanted >= 0 && wanted != planAnchorS) {
                         planAnchorS = wanted
-                        queue = plan(durationS, wanted).filter { isWanted(it) }.iterator()
+                        queue = plan(durationS, wanted, finger = wantedByFinger).filter { isWanted(it) }.iterator()
                     }
                     var next: Int? = null
                     while (next == null && queue.hasNext()) {
@@ -599,6 +611,7 @@ internal class SeekPreviewFullSet(
                     describedVideo = true
                     val description = source?.describe()
                     heavyVideo = isHeavyVideo(description)
+                    videoSummary = description?.substringBefore(';')?.take(120)
                     maybeStartCopySearch(description)
                     InAppLogger.info(
                         Tag,
@@ -614,6 +627,8 @@ internal class SeekPreviewFullSet(
                 available += second
                 made++
                 pictureMsTotal += tookMs
+                notePictureMade(tookMs)
+                if (!result.third) checkDuplicateFrame(second)
                 if (result.third) {
                     synchronized(frameTimesLock) { fromCopy += second }
                     maybeRecheckCopy()
@@ -732,16 +747,26 @@ internal class SeekPreviewFullSet(
                 null -> "video size not known yet"
             },
         )
-        if (covered && !isScrubbing()) {
+        // Fork: while the opening screen waits for the first pictures, all picture-makers work
+        // (before, "bar already covered" left 1 and the opening waited the full 5 s for one picture).
+        val opening = SeekPreviewOpening.preparing
+        if (opening) reasons += "opening screen"
+        if (covered && !isScrubbing() && !opening) {
             val gentle = if (heavyVideo == true) CoveredHeavyWorkers else CoveredWorkers
             if (limit > gentle) {
                 limit = gentle
                 reasons += "bar already covered, filling gaps gently"
             }
-            // Fork: with the bar covered and the phone warm, rest until you drag or it cools down.
+            // Fork: rest on a warm phone only once there's a picture every 30 s (before, it rested
+            // at every minute, so dragging showed the same picture for up to a minute).
             if (thermal >= 1) {
-                limit = 0
-                reasons += "bar covered and phone ${thermalName(thermal)}: resting until you drag or it cools"
+                if (baseComplete()) {
+                    limit = 0
+                    reasons += "every 30 s done and phone ${thermalName(thermal)}: resting until you drag or it cools"
+                } else if (limit > 1) {
+                    limit = 1
+                    reasons += "phone ${thermalName(thermal)}: 1 picture-maker until there's one every 30 s"
+                }
             }
         }
         if (rateLimited) {
@@ -754,7 +779,7 @@ internal class SeekPreviewFullSet(
                 limit = if (isScrubbing()) minOf(limit, 2) else minOf(limit, 1)
                 reasons += if (isScrubbing()) "phone is hot, 2 while dragging" else "phone is hot"
             }
-            thermal == 1 && limit > 0 -> { limit = (limit + 1) / 2; reasons += "phone is warm" }
+            thermal == 1 && limit > 1 -> { limit = (limit + 1) / 2; reasons += "phone is warm" }
         }
         val note = "$limit picture-maker${if (limit == 1) "" else "s"} (${reasons.joinToString(", ")})"
         if (note != lastLimitNote) {
@@ -944,6 +969,76 @@ internal class SeekPreviewFullSet(
         return SeekPreviewOpeningStatus(ready = have, wanted = target.size, total = available.size, blocked = blocked)
     }
 
+    private var baseCompleteCache = false
+    private var baseCompleteChecked: TimeSource.Monotonic.ValueTimeMark? = null
+
+    /** Fork: true once there's a picture every 30 s across the whole bar (checked at most every 3 s). */
+    private fun baseComplete(): Boolean {
+        val checked = baseCompleteChecked
+        if (checked != null && checked.elapsedNow().inWholeMilliseconds < 3_000L) return baseCompleteCache
+        baseCompleteChecked = TimeSource.Monotonic.markNow()
+        baseCompleteCache = durationS > 0 && runCatching { baseGrid(durationS).all { it in available } }.getOrDefault(false)
+        return baseCompleteCache
+    }
+
+    // Fork: for the energy line in the log (detailed logs only): pictures made recently and how long they took.
+    private val recentPictures = ArrayDeque<Pair<TimeSource.Monotonic.ValueTimeMark, Long>>()
+    private val recentLock = SynchronizedObject()
+    private var duplicateFrames = 0
+    private var duplicateLogs = 0
+    private var videoSummary: String? = null
+
+    private fun notePictureMade(tookMs: Long) {
+        synchronized(recentLock) {
+            recentPictures.addLast(TimeSource.Monotonic.markNow() to tookMs)
+            while (recentPictures.size > 400) recentPictures.removeFirst()
+        }
+    }
+
+    /** Fork: one short line for the energy log: what the seek bar did in the last minute. */
+    fun energyNote(): String {
+        val (count, totalMs) = synchronized(recentLock) {
+            while (recentPictures.isNotEmpty() && recentPictures.first().first.elapsedNow().inWholeMilliseconds > 60_000L) {
+                recentPictures.removeFirst()
+            }
+            recentPictures.size to recentPictures.sumOf { it.second }
+        }
+        val state = when {
+            closed -> "stopped"
+            blockedReason() != null -> "off (${blockedReason()})"
+            else -> lastLimitNote ?: "starting"
+        }
+        return "seek bar: $count pictures in the last minute" +
+            (if (count > 0) " (about ${totalMs / count} ms each)" else "") +
+            ", ${available.size} saved, ${baseLine()}, $state" +
+            (if (duplicateFrames > 0) ", $duplicateFrames pictures were the same frame as a neighbour" else "") +
+            (videoSummary?.let { "; video: $it" } ?: "")
+    }
+
+    /**
+     * Fork: notes when a new picture is the very same frame as a neighbour's (the file's full pictures
+     * are further apart than 10 s there), so the log explains "the same picture while dragging".
+     */
+    private fun checkDuplicateFrame(second: Int) {
+        val found: Pair<Long, Int>? = synchronized(frameTimesLock) {
+            val frameAt = frameTimes[second]
+            val other = frameAt?.let { time ->
+                frameTimes.entries.firstOrNull { it.key != second && abs(it.key - second) <= 30 && it.value == time }?.key
+            }
+            if (frameAt != null && other != null) frameAt to other else null
+        }
+        val (at, neighbour) = found ?: return
+        duplicateFrames++
+        if (duplicateLogs < 5) {
+            duplicateLogs++
+            InAppLogger.info(
+                Tag,
+                "${second}s and ${neighbour}s are the same frame (${at / 1000}s): the file's full pictures are more than " +
+                    "${abs(second - neighbour)} s apart here, so the seek bar shows the same picture for both",
+            )
+        }
+    }
+
     private fun isHeavyVideo(description: String?): Boolean? {
         description ?: return null
         val width = Regex("(\\d+)x(\\d+)").find(description)?.groupValues?.get(1)?.toIntOrNull()
@@ -966,11 +1061,17 @@ internal class SeekPreviewFullSet(
      * the 30-s background grid: every 5 minutes, every minute, every 30 s, each outward from [anchorS].
      * 10-s pictures elsewhere are only made when you drag there (a third of the work of a full 10-s set).
      */
-    private fun plan(durationS: Int, anchorS: Int): List<Int> {
+    private fun plan(durationS: Int, anchorS: Int, finger: Boolean = false): List<Int> {
         val grid = fullGrid(durationS)
         val anchor = (anchorS / FullSetStepS) * FullSetStepS
         val ordered = LinkedHashSet<Int>()
         fun add(list: List<Int>) = list.sortedBy { abs(it - anchor) }.forEach { ordered += it }
+        // Fork: for the finger, a picture every 30 s for 2 minutes each way first, so a moving finger
+        // soon has something close everywhere; then every 10 s right around it.
+        if (finger) {
+            ordered += anchor
+            add(grid.filter { it % BaseStepS == 0 && abs(it - anchor) <= FingerCoarseAroundS })
+        }
         add(grid.filter { abs(it - anchor) <= FineAroundS })
         add(grid.filter { it % 300 == 0 })
         add(grid.filter { it % 60 == 0 })

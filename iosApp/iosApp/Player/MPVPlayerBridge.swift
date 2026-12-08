@@ -275,6 +275,52 @@ final class MPVPlayerBridgeImpl: NSObject, NuvioPlayerBridge {
     func networkSpeedBytesPerSecond() -> Int64 { return playerVC?.networkSpeedBytesPerSecond ?? -1 }
     func bufferedAheadMs() -> Int64 { return playerVC?.bufferedAheadMs ?? -1 }
     func setStartPositionMs(positionMs: Int64) { ensurePlayerViewController().pendingStartMs = positionMs }
+
+    // Fork: for the energy log (detailed logs only): what uses power right now, so a log alone
+    // can say why the phone got warm. Cheap: a few property reads, once a minute or on a heat change.
+    private var lastCpuSeconds: Double = -1
+    private var lastCpuUptime: TimeInterval = 0
+
+    func diagnosticsLine() -> String {
+        var parts: [String] = []
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        let cpuSeconds = Double(usage.ru_utime.tv_sec) + Double(usage.ru_utime.tv_usec) / 1_000_000 +
+            Double(usage.ru_stime.tv_sec) + Double(usage.ru_stime.tv_usec) / 1_000_000
+        let uptime = ProcessInfo.processInfo.systemUptime
+        if lastCpuSeconds >= 0, uptime - lastCpuUptime > 1 {
+            let percent = Int((cpuSeconds - lastCpuSeconds) / (uptime - lastCpuUptime) * 100)
+            parts.append("app processor use \(percent)% (100% = one core fully busy)")
+        }
+        lastCpuSeconds = cpuSeconds
+        lastCpuUptime = uptime
+        if let vc = playerVC { parts.append(vc.decodingDiagnostics()) }
+        let heat: String
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: heat = "normal"
+        case .fair: heat = "warm"
+        case .serious: heat = "hot"
+        case .critical: heat = "very hot"
+        @unknown default: heat = "unknown"
+        }
+        parts.append("iOS heat level: \(heat)")
+        if ProcessInfo.processInfo.isLowPowerModeEnabled { parts.append("Low Power Mode on") }
+        if Thread.isMainThread {
+            let device = UIDevice.current
+            if !device.isBatteryMonitoringEnabled { device.isBatteryMonitoringEnabled = true }
+            let level = device.batteryLevel >= 0 ? "\(Int(device.batteryLevel * 100))%" : "?"
+            let state: String
+            switch device.batteryState {
+            case .charging: state = "charging (adds heat)"
+            case .full: state = "plugged in, full"
+            default: state = "on battery"
+            }
+            parts.append("battery \(level), \(state)")
+            parts.append("screen brightness \(Int(UIScreen.main.brightness * 100))%")
+            if UIScreen.main.isCaptured { parts.append("screen recording or mirroring ON (adds heat)") }
+        }
+        return parts.joined(separator: ", ")
+    }
     func getBufferedMs() -> Int64 { return playerVC?.bufferedMs ?? 0 }
     func getPlaybackSpeed() -> Float { playerVC?.currentSpeed ?? 1.0 }
     func getVideoWidth() -> Int32 { Int32(playerVC?.currentVideoWidth ?? 0) }
@@ -570,6 +616,24 @@ final class MPVPlayerViewController: UIViewController {
     var bufferedAheadMs: Int64 = -1
     /// Fork: where the next file should start (resume), so mpv opens it there instead of at 0:00 and jumping.
     var pendingStartMs: Int64 = 0
+
+    /// Fork: how the video is being decoded and shown, for the energy log.
+    func decodingDiagnostics() -> String {
+        guard mpv != nil else { return "player not running" }
+        let decoder = getString("hwdec-current") ?? ""
+        let codec = getString("video-codec") ?? "?"
+        let width = getString("video-params/w") ?? "?"
+        let height = getString("video-params/h") ?? "?"
+        let transfer = getString("video-params/gamma") ?? ""
+        let fps = Double(getString("estimated-vf-fps") ?? "").map { String(format: "%.1f", $0) } ?? "?"
+        let dropped = getString("frame-drop-count") ?? "0"
+        let decoderDropped = getString("decoder-frame-drop-count") ?? "0"
+        let decodedOn = decoder.isEmpty || decoder == "no"
+            ? "the main processor (software decoding: heavy)"
+            : "the video chip (\(decoder))"
+        return "video \(width)x\(height) \(codec)" + (transfer.isEmpty ? "" : " \(transfer)") +
+            " decoded on \(decodedOn), \(fps) fps shown, \(dropped) frames dropped (\(decoderDropped) by the decoder)"
+    }
     var currentSpeed: Float = 1.0
     var currentErrorMessage: String {
         errorStateLock.lock()

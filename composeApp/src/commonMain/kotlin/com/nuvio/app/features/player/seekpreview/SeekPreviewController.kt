@@ -133,6 +133,50 @@ internal class SeekPreviewController(
         SeekPreviewOpening.current = this
     }
 
+    /** Fork: what the seek bar did in the last minute, for the energy log (null without a picture set). */
+    fun energyNote(): String? = fullSet?.energyNote()
+
+    // Fork: drag summary for the log (detailed logs only): how close the shown pictures were.
+    private var dragPositions = 0
+    private var dragClose = 0
+    private var dragNear = 0
+    private var dragNone = 0
+    private var dragRunSecond = -1
+    private var dragRunStartMs = 0L
+    private var dragLongestRunS = 0L
+    private var dragLongestRunAt = -1
+
+    private fun noteDragPosition(bucketMs: Long) {
+        if (!SmoothnessMode.seekPreviewDebug) return
+        dragPositions++
+        val nearest = fullSet?.nearestSecond(bucketMs)
+        val away = nearest?.let { abs(it * 1000L - bucketMs) / 1000L }
+        when {
+            away == null || away > FarPictureMs / 1000L -> dragNone++
+            away <= 5L -> dragClose++
+            else -> dragNear++
+        }
+        if (nearest != null && nearest == dragRunSecond) {
+            val runS = abs(bucketMs - dragRunStartMs) / 1000L
+            if (runS > dragLongestRunS) {
+                dragLongestRunS = runS
+                dragLongestRunAt = nearest
+            }
+        } else {
+            dragRunSecond = nearest ?: -1
+            dragRunStartMs = bucketMs
+        }
+    }
+
+    private fun dragSummary(): String {
+        if (dragPositions == 0) return ""
+        val line = "; $dragPositions spots: $dragClose with a picture within 5 s, $dragNear within a minute, $dragNone with none" +
+            if (dragLongestRunS >= 20) "; the same picture (${dragLongestRunAt}s) stayed for ${dragLongestRunS} s of the bar" else ""
+        dragPositions = 0; dragClose = 0; dragNear = 0; dragNone = 0
+        dragRunSecond = -1; dragLongestRunS = 0; dragLongestRunAt = -1
+        return line
+    }
+
     /** Fork: seek-bar pictures ready for the opening screen (null when there's no picture set). */
     fun openingStatus(anchorMs: Long): SeekPreviewOpeningStatus? = fullSet?.openingStatus(anchorMs)
 
@@ -198,6 +242,7 @@ internal class SeekPreviewController(
         }
         // Fork: the part under your finger jumps the queue for the whole-movie pictures.
         fullSet?.focusFinger(bucket)
+        noteDragPosition(bucket)
         val cached = cache.remove(bucket)?.also { cache[bucket] = it }
         if (cached != null) {
             frame = SeekPreviewFrame(bucket, cached)
@@ -292,7 +337,7 @@ internal class SeekPreviewController(
     }
 
     fun endScrub() {
-        if (dragLogged) InAppLogger.debug(LogTag, "drag ended; ${fullSet?.count ?: 0} saved pictures")
+        if (dragLogged) InAppLogger.debug(LogTag, "drag ended; ${fullSet?.count ?: 0} saved pictures${dragSummary()}")
         dragLogged = false
         scrubbing = false
         if (feed != null) {
@@ -482,7 +527,7 @@ internal class SeekPreviewController(
                     InAppLogger.debug(
                         LogTag,
                         "showing the saved picture at ${second}s for ${wantedMs / 1000}s" +
-                            if (away > 10) " ($away s away, exact frame on its way)" else "",
+                            if (away > 10) " ($away s away: the closest one made so far)" else "",
                     )
                 }
             }
@@ -618,6 +663,10 @@ internal fun rememberSeekPreviewController(
 internal object SeekPreviewOpening {
     @kotlin.concurrent.Volatile
     var current: SeekPreviewController? = null
+
+    /** Fork: true while the opening screen waits for the first pictures (all picture-makers work). */
+    @kotlin.concurrent.Volatile
+    var preparing: Boolean = false
 
     /** Where the video will start (resume point), so the early connections make pictures there. */
     @kotlin.concurrent.Volatile

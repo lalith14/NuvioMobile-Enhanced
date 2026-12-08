@@ -1,0 +1,65 @@
+package com.nuvio.app.features.player
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import com.nuvio.app.core.logging.InAppLogger
+import com.nuvio.app.core.ui.smooth.SmoothnessMode
+import com.nuvio.app.features.player.seekpreview.SeekPreviewOpening
+import com.nuvio.app.features.player.seekpreview.seekPreviewThermalLevel
+import com.nuvio.app.features.player.seekpreview.thermalName
+import kotlinx.coroutines.delay
+import kotlin.time.TimeSource
+
+private const val Tag = "Player/Energy"
+private const val CheckEveryMs = 5_000L
+private const val FirstLineAfterMs = 15_000L
+private const val LineEveryMs = 60_000L
+
+/**
+ * Fork: the energy log (only with "Detailed seek-bar logs" on). 15 s after a video starts, then every
+ * minute, and straight away when the phone gets warmer or cooler, one line says what was using power:
+ * the app's processor use, how the video is decoded (video chip or software), frames dropped, the
+ * seek bar's work in the last minute, battery/charging, screen brightness and screen recording.
+ * So a log alone shows why the phone got warm. Cost: a few reads every 5 s.
+ */
+@Composable
+internal fun PlayerScreenRuntime.BindEnergyLog() {
+    LaunchedEffect(activePlaybackKey) {
+        var lastThermal = -1
+        var lastLine: TimeSource.Monotonic.ValueTimeMark? = null
+        val started = TimeSource.Monotonic.markNow()
+        while (true) {
+            delay(CheckEveryMs)
+            if (!SmoothnessMode.seekPreviewDebug || !initialLoadCompleted) continue
+            val controller = playerController ?: continue
+            val thermal = seekPreviewThermalLevel()
+            val changed = lastThermal >= 0 && thermal != lastThermal
+            val sinceLast = lastLine?.elapsedNow()?.inWholeMilliseconds
+            val due = if (sinceLast == null) started.elapsedNow().inWholeMilliseconds >= FirstLineAfterMs else sinceLast >= LineEveryMs
+            if (changed || due) {
+                val header = if (changed) {
+                    "phone got ${if (thermal > lastThermal) "WARMER" else "cooler"} (${thermalName(lastThermal)} -> ${thermalName(thermal)}); right now"
+                } else {
+                    "phone ${thermalName(thermal)}"
+                }
+                val snapshot = playbackSnapshot
+                val state = when {
+                    snapshot.isLoading -> "loading"
+                    snapshot.isPlaying -> "playing"
+                    else -> "paused"
+                }
+                InAppLogger.info(
+                    Tag,
+                    listOfNotNull(
+                        header,
+                        "video $state",
+                        controller.diagnostics(),
+                        SeekPreviewOpening.current?.energyNote(),
+                    ).joinToString(" | "),
+                )
+                lastLine = TimeSource.Monotonic.markNow()
+            }
+            lastThermal = thermal
+        }
+    }
+}

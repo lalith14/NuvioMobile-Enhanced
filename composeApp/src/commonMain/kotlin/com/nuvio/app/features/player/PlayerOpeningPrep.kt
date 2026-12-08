@@ -14,6 +14,9 @@ private const val Tag = "Player/Opening"
 /** The opening screen never holds the video back longer than this once it could play. */
 private const val MaxPrepareMs = 5_000L
 
+/** Once the video is buffered, seek-bar pictures are waited for at most this much longer. */
+private const val MaxPictureWaitAfterBufferMs = 1_500L
+
 /** Video to have downloaded before playing: more for 4K (heavier, stalls sooner). */
 private const val BufferTargetHeavyMs = 10_000L
 private const val BufferTargetLightMs = 5_000L
@@ -41,7 +44,7 @@ internal data class OpeningStatus(
 private enum class OpeningStage(val logName: String) {
     Building("building the player"),
     Connecting("connecting to the server"),
-    Jumping("jumping to where you left off"),
+    Jumping("loading from where you left off"),
     Buffering("buffering"),
     Preparing("getting ready (video buffer and seek bar)"),
 }
@@ -49,6 +52,7 @@ private enum class OpeningStage(val logName: String) {
 /** Fork: the video waits (paused) on the opening screen for this playback; set when a new video starts. */
 internal fun PlayerScreenRuntime.startOpeningHold() {
     openingAwaitingMotion = false
+    SeekPreviewOpening.preparing = false
     openingHold = SmoothnessMode.prepareBeforePlaying != PrepareBeforePlaying.Off
     openingPrepStarted = false
     openingPlayNowRequested = false
@@ -160,7 +164,7 @@ internal fun PlayerScreenRuntime.BindOpeningPrepEffects() {
             val headline = when (now) {
                 OpeningStage.Building -> "Building the player…"
                 OpeningStage.Connecting -> "Connecting to $server…"
-                OpeningStage.Jumping -> "Jumping to ${formatClock(resumeMs ?: 0L)} (where you left off)…"
+                OpeningStage.Jumping -> "Loading from ${formatClock(resumeMs ?: 0L)} (where you left off)…"
                 OpeningStage.Buffering -> "Buffering the video…"
                 OpeningStage.Preparing -> "Getting ready…"
             }
@@ -216,6 +220,9 @@ internal fun PlayerScreenRuntime.BindOpeningPrepEffects() {
         var reason = "ready"
         var lastAhead = 0L
         var lastPictures: String? = null
+        var bufferDoneMark: TimeSource.Monotonic.ValueTimeMark? = null
+        // Fork: all picture-makers work while the opening screen waits for them.
+        SeekPreviewOpening.preparing = wantPictures
         while (true) {
             val elapsed = prepareMark.elapsedNow().inWholeMilliseconds
             bufferTarget = computeBufferTarget()
@@ -229,10 +236,16 @@ internal fun PlayerScreenRuntime.BindOpeningPrepEffects() {
             val bufferDone = ahead >= bufferTarget
             val picturesDone = !wantPictures || pictures == null || pictures.blocked != null ||
                 pictures.ready >= pictures.wanted
+            if (bufferDone && bufferDoneMark == null) bufferDoneMark = TimeSource.Monotonic.markNow()
+            val waitedForPicturesMs = bufferDoneMark?.elapsedNow()?.inWholeMilliseconds ?: 0L
             when {
                 errorMessage != null -> { reason = "error"; break }
                 openingPlayNowRequested -> { reason = "you tapped Play now"; break }
                 bufferDone && picturesDone -> { reason = "ready"; break }
+                bufferDone && waitedForPicturesMs >= MaxPictureWaitAfterBufferMs -> {
+                    reason = "video ready; seek-bar pictures carry on in the background"
+                    break
+                }
                 elapsed >= MaxPrepareMs -> { reason = "${seconds(MaxPrepareMs)} limit reached"; break }
             }
             // Time left: whichever of the two takes longer, never past the 5 s limit.
@@ -246,7 +259,9 @@ internal fun PlayerScreenRuntime.BindOpeningPrepEffects() {
                 picturesPerS != null && picturesPerS > 0.05 -> ((pictures.wanted - pictures.ready) * 1000.0 / picturesPerS).toLong()
                 else -> null
             }
-            val cap = MaxPrepareMs - elapsed
+            val cap = if (bufferDone) {
+                minOf(MaxPrepareMs - elapsed, MaxPictureWaitAfterBufferMs - waitedForPicturesMs)
+            } else MaxPrepareMs - elapsed
             val left = if (bufferLeft == null || picturesLeft == null) null else minOf(maxOf(bufferLeft, picturesLeft), cap)
             // Fork: at most 3 short lines (time left; video and seek bar; a slow-server note).
             val details = mutableListOf<String>()
@@ -279,6 +294,7 @@ internal fun PlayerScreenRuntime.BindOpeningPrepEffects() {
             )
             delay(TickMs)
         }
+        SeekPreviewOpening.preparing = false
         stage?.let { stageTimes[it] = (stageTimes[it] ?: 0L) + stageMark.elapsedNow().inWholeMilliseconds }
         InAppLogger.info(
             Tag,

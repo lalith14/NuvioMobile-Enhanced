@@ -152,6 +152,8 @@ actual fun PlatformPlayerSurface(
             override fun bufferedAheadMs(): Long? =
                 bridge.bufferedAheadMs().takeIf { it >= 0L }
 
+            override fun diagnostics(): String? = bridge.diagnosticsLine()
+
             override val keepsPlaybackInBackground: Boolean
                 get() = bridge.getKeepsPlaybackInBackground()
 

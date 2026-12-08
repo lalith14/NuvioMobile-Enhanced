@@ -20,6 +20,8 @@ interface PlayerEngineController {
     fun networkSpeedBytesPerSecond(): Long? = null
     /** Fork: seconds of video downloaded ahead of the playing position (ms), or null where unknown. */
     fun bufferedAheadMs(): Long? = null
+    /** Fork: one line on what uses power right now, for the energy log; null where not measured. */
+    fun diagnostics(): String? = null
     fun currentPlayerVolume(): PlayerAudioLevel = PlayerAudioLevel(
         fraction = 1f,
         isMuted = false,

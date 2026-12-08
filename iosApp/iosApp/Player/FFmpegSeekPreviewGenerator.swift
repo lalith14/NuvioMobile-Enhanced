@@ -1077,43 +1077,83 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
         let sourceHeight = Int(frame.pointee.height)
         let lumaStride = Int(frame.pointee.linesize.0)
         let chromaStride = Int(frame.pointee.linesize.1)
-        let maxCode = tenBit ? 1023.0 : 255.0
+        let codes = tenBit ? 1024 : 256
+        let maxCode = Double(codes - 1)
+        // Fork: a channel whose curve only depends on itself (the usual case) becomes a table with one
+        // value per code, worked out once per picture; each pixel is then a lookup, not polynomial maths.
+        var tables: [[Double]] = []
+        var direct: [Bool] = []
+        for component in 0..<3 {
+            if curves[component].isMMR.contains(true) {
+                tables.append([])
+                direct.append(true)
+            } else {
+                tables.append((0..<codes).map { code in
+                    let value = Double(code) / maxCode
+                    return reshape(curves[component], component, (value, value, value))
+                })
+                direct.append(false)
+            }
+        }
+        let table0 = tables[0], table1 = tables[1], table2 = tables[2]
+        let direct0 = direct[0], direct1 = direct[1], direct2 = direct[2]
+        let n = nonlinear
+        let m = toRgb
+        let o0 = offset[0], o1 = offset[1], o2 = offset[2]
+        // Light (as a square root, for detail in the dark parts) -> tone-mapped, gamma-encoded byte.
+        let toneTable: [UInt8] = (0..<4096).map { index in
+            let root = Double(index) / 4095
+            let light = root * root * 10000 / 203
+            let mapped = light * (1 + light / peakSquared) / (1 + light)
+            return UInt8(min(255, max(0, (pow(min(1, max(0, mapped)), 1 / 2.2) * 255).rounded())))
+        }
         let bytesPerRow = width * 4
         var pixels = [UInt8](repeating: 255, count: bytesPerRow * height)
+        var colourSum = 0
+        var colourSamples = 0
         Self.pqToLight.withUnsafeBufferPointer { pq in
-            Self.lightToGamma.withUnsafeBufferPointer { gamma in
+            toneTable.withUnsafeBufferPointer { tone in
                 pixels.withUnsafeMutableBufferPointer { out in
                     for row in 0..<height {
                         let sy = min(sourceHeight - 1, row * sourceHeight / height)
+                        let lumaRow = UnsafeRawPointer(lumaPlane + sy * lumaStride)
+                        let chromaRow = UnsafeRawPointer(chromaPlane + (sy / 2) * chromaStride)
                         for column in 0..<width {
                             let sx = min(sourceWidth - 1, column * sourceWidth / width)
-                            let ySample: Double, uSample: Double, vSample: Double
+                            let yCode: Int, uCode: Int, vCode: Int
                             if tenBit {
-                                let lumaRow = UnsafeRawPointer(lumaPlane + sy * lumaStride)
-                                let chromaRow = UnsafeRawPointer(chromaPlane + (sy / 2) * chromaStride)
-                                ySample = Double(lumaRow.load(fromByteOffset: sx * 2, as: UInt16.self) >> 6)
-                                uSample = Double(chromaRow.load(fromByteOffset: (sx / 2) * 4, as: UInt16.self) >> 6)
-                                vSample = Double(chromaRow.load(fromByteOffset: (sx / 2) * 4 + 2, as: UInt16.self) >> 6)
+                                yCode = Int(lumaRow.load(fromByteOffset: sx * 2, as: UInt16.self) >> 6)
+                                uCode = Int(chromaRow.load(fromByteOffset: (sx / 2) * 4, as: UInt16.self) >> 6)
+                                vCode = Int(chromaRow.load(fromByteOffset: (sx / 2) * 4 + 2, as: UInt16.self) >> 6)
                             } else {
-                                ySample = Double(lumaPlane[sy * lumaStride + sx])
-                                uSample = Double(chromaPlane[(sy / 2) * chromaStride + (sx / 2) * 2])
-                                vSample = Double(chromaPlane[(sy / 2) * chromaStride + (sx / 2) * 2 + 1])
+                                yCode = Int(lumaRow.load(fromByteOffset: sx, as: UInt8.self))
+                                uCode = Int(chromaRow.load(fromByteOffset: (sx / 2) * 2, as: UInt8.self))
+                                vCode = Int(chromaRow.load(fromByteOffset: (sx / 2) * 2 + 1, as: UInt8.self))
                             }
-                            let s = (ySample / maxCode, uSample / maxCode, vSample / maxCode)
-                            let i = reshape(curves[0], 0, s) - offset[0]
-                            let p = reshape(curves[1], 1, s) - offset[1]
-                            let t = reshape(curves[2], 2, s) - offset[2]
-                            let l0 = pq[Int(min(1, max(0, nonlinear[0] * i + nonlinear[1] * p + nonlinear[2] * t)) * 4095)]
-                            let l1 = pq[Int(min(1, max(0, nonlinear[3] * i + nonlinear[4] * p + nonlinear[5] * t)) * 4095)]
-                            let l2 = pq[Int(min(1, max(0, nonlinear[6] * i + nonlinear[7] * p + nonlinear[8] * t)) * 4095)]
+                            let i: Double, p: Double, t: Double
+                            if direct0 || direct1 || direct2 {
+                                let s = (Double(yCode) / maxCode, Double(uCode) / maxCode, Double(vCode) / maxCode)
+                                i = (direct0 ? reshape(curves[0], 0, s) : table0[yCode]) - o0
+                                p = (direct1 ? reshape(curves[1], 1, s) : table1[uCode]) - o1
+                                t = (direct2 ? reshape(curves[2], 2, s) : table2[vCode]) - o2
+                            } else {
+                                i = table0[yCode] - o0
+                                p = table1[uCode] - o1
+                                t = table2[vCode] - o2
+                            }
+                            let l0 = pq[Int(min(1, max(0, n[0] * i + n[1] * p + n[2] * t)) * 4095)]
+                            let l1 = pq[Int(min(1, max(0, n[3] * i + n[4] * p + n[5] * t)) * 4095)]
+                            let l2 = pq[Int(min(1, max(0, n[6] * i + n[7] * p + n[8] * t)) * 4095)]
+                            let red = tone[Int(min(1, max(0, m[0] * l0 + m[1] * l1 + m[2] * l2)).squareRoot() * 4095)]
+                            let green = tone[Int(min(1, max(0, m[3] * l0 + m[4] * l1 + m[5] * l2)).squareRoot() * 4095)]
+                            let blue = tone[Int(min(1, max(0, m[6] * l0 + m[7] * l1 + m[8] * l2)).squareRoot() * 4095)]
                             let target = (row * width + column) * 4
-                            for channel in 0..<3 {
-                                let linear = (toRgb[channel * 3] * l0 + toRgb[channel * 3 + 1] * l1 +
-                                    toRgb[channel * 3 + 2] * l2) * 10000 / 203
-                                let positive = max(0, linear)
-                                let mapped = positive * (1 + positive / peakSquared) / (1 + positive)
-                                // BGRA: channel 0 (red) goes to byte 2.
-                                out[target + 2 - channel] = gamma[Int(min(1, max(0, mapped)) * 4095)]
+                            out[target] = blue
+                            out[target + 1] = green
+                            out[target + 2] = red
+                            if row % 8 == 0, column % 8 == 0 {
+                                colourSum += Int(max(red, green, blue)) - Int(min(red, green, blue))
+                                colourSamples += 1
                             }
                         }
                     }
@@ -1131,10 +1171,12 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
         if !dolbyColourLogged {
             dolbyColourLogged = true
             let kinds = curves.map { curve in curve.isMMR.contains(true) ? "MMR" : "curve" }.joined(separator: "/")
+            let colourfulness = colourSamples > 0 ? colourSum * 100 / (colourSamples * 255) : 0
             InAppLogBridge.shared.info(
                 tag: "Player/SeekPreview/Dolby",
                 message: "Dolby Vision 5 picture in colour from the frame's own data in \(Int(Date().timeIntervalSince(start) * 1000)) ms " +
-                    "(\(tenBit ? 10 : 8)-bit, reshaping \(kinds), \(curves[0].isMMR.count) pieces, peak \(Int(peakNits)) nits)"
+                    "(\(tenBit ? 10 : 8)-bit, reshaping \(kinds), \(curves[0].isMMR.count) pieces, peak \(Int(peakNits)) nits, " +
+                    "colourfulness \(colourfulness)% (0% = black and white))"
             )
         }
         return data
