@@ -82,6 +82,9 @@ private const val Tag = "Player/SeekPreview/Full"
 /** Fork: requests counted for opening a picture-maker (header and index reads). */
 private const val OpenRequests = 4
 
+/** Fork: requests counted for checking one lighter copy (its 5 comparison pictures). */
+private const val ChecksPerCopyRequests = 5
+
 /** Fork: after the server says "too many requests": wait 2 s, doubling up to 30 s, then 1 picture-maker. */
 private const val RateLimitFirstWaitMs = 2_000L
 private const val RateLimitMaxWaitMs = 30_000L
@@ -145,6 +148,13 @@ internal class SeekPreviewFullSet(
     private var pictureMsTotal = 0L
     private val verbose: Boolean get() = SmoothnessMode.seekPreviewDebug
     private var smoothSince: TimeSource.Monotonic.ValueTimeMark? = null
+    // Fork: where the pictures are read from: the playing file, or a lighter 1080p copy of a 4K film.
+    @Volatile
+    private var pictureUrl = url
+    @Volatile
+    private var pictureHeaders = headers
+    private var copySearchStarted = false
+
     @Volatile
     private var backoffUntilMs = 0L
     @Volatile
@@ -268,6 +278,7 @@ internal class SeekPreviewFullSet(
 
     private suspend fun worker(number: Int) {
         var source: SeekPreviewFrameSource? = null
+        var openedUrl: String? = null
         var failures = 0
         var idleSince: TimeSource.Monotonic.ValueTimeMark? = null
         try {
@@ -369,9 +380,19 @@ internal class SeekPreviewFullSet(
                 val mark = TimeSource.Monotonic.markNow()
                 val result = try {
                     withContext(workDispatcher) {
+                        val wantedUrl = pictureUrl
+                        val stale = source
+                        if (stale != null && openedUrl != wantedUrl) {
+                            closeSource(stale)
+                            source = null
+                            if (verbose) InAppLogger.debug(Tag, "worker $number switched to the lighter copy")
+                        }
                         if (source == null) RequestBudget.add(OpenRequests)
                         RequestBudget.add(1)
-                        val active = source ?: openSeekPreviewFrameSource(url, headers).also { source = it }
+                        val active = source ?: openSeekPreviewFrameSource(wantedUrl, pictureHeaders).also {
+                            source = it
+                            openedUrl = wantedUrl
+                        }
                             ?: throw IllegalStateException("no frame source for this stream")
                         val jpeg = active.frameJpeg(second * 1000L, FullSetWidthPx)
                         jpeg to active.lastTimings()
@@ -423,6 +444,7 @@ internal class SeekPreviewFullSet(
                     describedVideo = true
                     val description = source?.describe()
                     heavyVideo = isHeavyVideo(description)
+                    maybeStartCopySearch(description)
                     InAppLogger.info(
                         Tag,
                         "video: ${description ?: "unknown"}; first picture ${bytes.size / 1024} KB in $tookMs ms" +
@@ -562,6 +584,79 @@ internal class SeekPreviewFullSet(
             InAppLogger.info(Tag, "using $note")
         }
         return limit
+    }
+
+    /**
+     * Fork: for a 4K film, look for a cached 1080p copy of the same cut in the source list and make
+     * the rest of the pictures from it (6 picture-makers instead of 3, a cooler phone). Waits for 5
+     * pictures of the playing file spread over the film to compare against.
+     */
+    private fun maybeStartCopySearch(description: String?) {
+        if (copySearchStarted || local) return
+        val width = description?.let { Regex("(\\d+)x(\\d+)").find(it)?.groupValues?.get(1)?.toIntOrNull() } ?: return
+        if (width <= 2000) return
+        if (!SeekPreviewCopies.enabled) {
+            InAppLogger.info(Tag, "4K film: lighter copy is switched off in settings")
+            return
+        }
+        val finder = SeekPreviewCopies.finder ?: run {
+            InAppLogger.info(Tag, "4K film: no source list here, staying on the playing file")
+            return
+        }
+        copySearchStarted = true
+        scope.launch(workDispatcher) {
+            val checks = waitForCheckPictures() ?: return@launch
+            InAppLogger.info(Tag, "4K film: looking for a cached 1080p copy (checking at ${checks.joinToString { "${it}s" }})")
+            val streams = runCatching { finder() }.getOrElse {
+                InAppLogger.warn(Tag, "source list failed: ${it.message}")
+                emptyList()
+            }
+            val candidates = SeekPreviewCopies.candidates(streams, url)
+            if (candidates.isEmpty()) {
+                InAppLogger.info(Tag, "no cached 1080p copy among ${streams.size} sources; staying on the playing file")
+                return@launch
+            }
+            val match = SeekPreviewCopies.findMatch(
+                candidates = candidates,
+                ownDurationMs = durationS * 1000L,
+                checkSeconds = checks,
+                ownJpeg = { second -> SeekPreviewDisk.read(setId, "$second.jpg") },
+                open = { candidate ->
+                    RequestBudget.add(OpenRequests + ChecksPerCopyRequests)
+                    openSeekPreviewFrameSource(candidate.url, candidate.headers)
+                },
+                widthPx = FullSetWidthPx,
+            )
+            if (match == null) {
+                InAppLogger.info(Tag, "no matching 1080p copy; staying on the playing file")
+                return@launch
+            }
+            runCatching { match.second.close() }
+            if (closed) return@launch
+            pictureHeaders = match.first.headers
+            pictureUrl = match.first.url
+            heavyVideo = false
+            InAppLogger.info(Tag, "seek-bar pictures now come from the 1080p copy (${match.first.label}); up to $Workers picture-makers")
+        }
+    }
+
+    /** Five saved seconds spread over the film (not the first 2 or last 5 minutes), or null if closed. */
+    private suspend fun waitForCheckPictures(): List<Int>? {
+        val from = 120
+        val to = (durationS - 300).coerceAtLeast(from + 50)
+        val waitMark = TimeSource.Monotonic.markNow()
+        while (!closed) {
+            val inside = runCatching { available.toList() }.getOrDefault(emptyList()).filter { it in from..to }.sorted()
+            if (inside.size >= 5) {
+                return (0 until 5).map { i -> inside[(i * (inside.size - 1)) / 4] }
+            }
+            if (waitMark.elapsedNow().inWholeSeconds > 180) {
+                InAppLogger.info(Tag, "4K film: not enough pictures to compare a copy with after 3 min; staying on the playing file")
+                return null
+            }
+            delay(2_000L)
+        }
+        return null
     }
 
     private fun isHeavyVideo(description: String?): Boolean? {

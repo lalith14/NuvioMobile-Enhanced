@@ -14,6 +14,9 @@ internal interface SeekPreviewFrameSource {
     /** Fork: timings of the last picture, for the debug log (null where not measured). */
     fun lastTimings(): String? = null
 
+    /** Fork: the video's length once opened (null where unknown), to check a lighter copy is the same cut. */
+    fun durationMs(): Long? = null
+
     fun cancel() = Unit
 
     fun close()

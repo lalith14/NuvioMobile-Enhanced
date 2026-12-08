@@ -524,6 +524,34 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
             )
         },
     )
+    // Fork: for 4K films the seek-bar pictures may come from a cached 1080p copy in this title's sources.
+    DisposableEffect(seekPreview, activeVideoId) {
+        val videoId = activeVideoId
+        val type = contentType ?: parentMetaType
+        val season = activeSeasonNumber
+        val episode = activeEpisodeNumber
+        val metaId = parentMetaId
+        com.nuvio.app.features.player.seekpreview.SeekPreviewCopies.enabled =
+            com.nuvio.app.core.ui.smooth.SmoothnessMode.seekPreviewsFromCopy
+        com.nuvio.app.features.player.seekpreview.SeekPreviewCopies.finder =
+            if (seekPreview == null || videoId == null) null else ({
+                PlayerStreamsRepository.loadSources(
+                    type = type,
+                    parentMetaId = metaId,
+                    videoId = videoId,
+                    season = season,
+                    episode = episode,
+                )
+                var waitedMs = 0L
+                delay(500)
+                while (PlayerStreamsRepository.sourceState.value.isAnyLoading && waitedMs < 25_000L) {
+                    delay(500)
+                    waitedMs += 500
+                }
+                PlayerStreamsRepository.sourceState.value.groups.flatMap { it.streams }
+            })
+        onDispose { com.nuvio.app.features.player.seekpreview.SeekPreviewCopies.finder = null }
+    }
     // Fork: the background pictures pause while the app isn't in front.
     val seekPreviewLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val seekPreviewLifecycleState by seekPreviewLifecycle.currentStateFlow.collectAsState()

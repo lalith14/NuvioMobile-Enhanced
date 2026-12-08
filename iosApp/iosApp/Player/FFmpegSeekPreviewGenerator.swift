@@ -167,6 +167,16 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
         return videoDescription + "; decoding on " + (decoderKind ?? "unknown")
     }
 
+    /// Fork: the video's length in ms once opened, or -1 (used to check a lighter copy is the same cut).
+    func durationMs() -> Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let context = formatContext else { return -1 }
+        let duration = context.pointee.duration
+        guard duration > 0, duration != Self.noPtsValue else { return -1 }
+        return duration / 1000
+    }
+
     func lastError() -> String? {
         lock.lock()
         defer { lock.unlock() }

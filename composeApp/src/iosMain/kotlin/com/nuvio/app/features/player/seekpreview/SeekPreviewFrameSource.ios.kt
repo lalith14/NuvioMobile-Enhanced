@@ -23,6 +23,9 @@ interface NuvioSeekPreviewGenerator {
     /** Fork: how the last picture's time was spent (connect, jump+read+decode, shrink, KB), for the debug log. */
     fun lastTimings(): String?
 
+    /** Fork: the video's length in ms once opened, or -1 when unknown. */
+    fun durationMs(): Long
+
     fun cancel()
 
     fun close()
@@ -75,6 +78,8 @@ private class BridgedSeekPreviewFrameSource(
     override fun describe(): String? = generator.describe()
 
     override fun lastTimings(): String? = generator.lastTimings()
+
+    override fun durationMs(): Long? = generator.durationMs().takeIf { it > 0L }
 
     override fun cancel() = generator.cancel()
 

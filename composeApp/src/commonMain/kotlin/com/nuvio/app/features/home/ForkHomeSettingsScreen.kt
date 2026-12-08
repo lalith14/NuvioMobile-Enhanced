@@ -357,6 +357,19 @@ internal fun ForkHomeSettingsScreen(onBack: () -> Unit, page: Int = ForkSettings
                         )
                         SettingsGroupDivider(isTablet = isTablet)
                         SettingsSwitchRow(
+                            title = "Seek-bar pictures from a 1080p copy",
+                            description = "For 4K films: if a cached 1080p version of the same cut is in the sources, " +
+                                "the seek-bar pictures are made from it (faster, cooler phone). It's checked against " +
+                                "the film first. TorBox adds it to your list, like any source you play.",
+                            checked = SmoothnessMode.seekPreviewsFromCopy,
+                            isTablet = isTablet,
+                            onCheckedChange = { on ->
+                                SmoothnessMode.updateSeekPreviewsFromCopy(on)
+                                ForkHome.log("setting changed: seek-bar pictures from a 1080p copy ${if (on) "ON" else "off"}")
+                            },
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsSwitchRow(
                             title = "Detailed seek-bar logs",
                             description = "Adds a timing for every seek-bar picture and each plan change to Debug Logs " +
                                 "(for fixing problems). Short summary lines are always kept.",
