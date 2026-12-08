@@ -52,9 +52,19 @@ object InAppLogger {
     fun warn(tag: String, message: String) = log(InAppLogLevel.Warn, tag, message)
     fun error(tag: String, message: String) = log(InAppLogLevel.Error, tag, message)
 
+    // Fork: counts lines that had a key or code hidden, for one check line in Debug Logs.
+    private var hiddenLines = 0
+
     fun log(level: InAppLogLevel, tag: String, message: String) {
-        val fullMessage = hideSecrets(message.trim())
+        val original = message.trim()
+        val fullMessage = hideSecrets(original)
         if (fullMessage.isEmpty()) return
+        if (fullMessage != original) {
+            hiddenLines++
+            if (hiddenLines == 1 || hiddenLines == 100 || hiddenLines % 1000 == 0) {
+                appendHiddenNote()
+            }
+        }
         val trimmedMessage = if (fullMessage.length <= MAX_LOG_MESSAGE_CHARS) {
             fullMessage
         } else {
@@ -114,6 +124,21 @@ object InAppLogger {
      * playback tokens), "apikey=/token=" style parameters and Bearer tokens. Server names, file names
      * and torrent hashes stay visible for debugging.
      */
+    private fun appendHiddenNote() {
+        val timestamp = currentInAppLogTimestamp()
+        val text = "private keys and codes hidden in $hiddenLines log lines so far (shown as [hidden])"
+        appendEntry(
+            InAppLogEntry(
+                timestamp = timestamp,
+                level = InAppLogLevel.Info,
+                tag = "Logs",
+                category = deriveCategory("Logs"),
+                message = text,
+                line = "$timestamp [${InAppLogLevel.Info.label}] [Logs] $text",
+            ),
+        )
+    }
+
     fun hideSecrets(text: String): String {
         if (text.isEmpty()) return text
         var out = text
