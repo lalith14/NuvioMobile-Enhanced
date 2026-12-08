@@ -103,6 +103,27 @@ jobs:
               print(f"{key}={value}")
           PY
           . ./ipa-info.env
+          # Write the commit into the app, so Debug Logs can show which build is installed
+          # ("Build" line at app start). Feather re-signs the app, so this is safe.
+          python3 - "${ipa}" "${SHA}" <<'PY'
+          import os, plistlib, re, shutil, subprocess, sys, tempfile, zipfile
+          ipa, sha = os.path.abspath(sys.argv[1]), sys.argv[2]
+          if not re.fullmatch(r"[0-9a-f]{40}", sha):
+              raise SystemExit(f"unexpected commit {sha!r}")
+          work = tempfile.mkdtemp()
+          with zipfile.ZipFile(ipa) as z:
+              name = next(n for n in z.namelist() if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n))
+              z.extract(name, work)
+          path = os.path.join(work, name)
+          raw = open(path, "rb").read()
+          fmt = plistlib.FMT_BINARY if raw.startswith(b"bplist") else plistlib.FMT_XML
+          info = plistlib.loads(raw)
+          info["NuvioBuildCommit"] = sha
+          open(path, "wb").write(plistlib.dumps(info, fmt=fmt))
+          subprocess.run(["zip", "-q", ipa, name], cwd=work, check=True)
+          shutil.rmtree(work)
+          print(f"NuvioBuildCommit = {sha[:9]}")
+          PY
           if [[ "${TEST_BUILD}" == "true" ]]; then
             # Debug builds come out of Xcode as com.nuvio.app. A TEST build becomes its own app,
             # "Nuvio TEST" (com.nuvio.media.test), so it installs next to the normal Nuvio

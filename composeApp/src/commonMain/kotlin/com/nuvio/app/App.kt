@@ -52,6 +52,10 @@ fun App(
     nativeProfileSwitcherController: NativeProfileSwitcherController? = null,
     appGateController: AppGateController? = null,
 ) {
+    // Fork debug: one "Build" line per app start (which commit this app was built from).
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        com.nuvio.app.core.build.logForkBuildOnce()
+    }
     // Fork debug: when a new page (e.g. a title) is pushed, its own App() starts here.
     if (initialRoute is com.nuvio.app.navigation.DetailRoute) {
         androidx.compose.runtime.LaunchedEffect(Unit) {
