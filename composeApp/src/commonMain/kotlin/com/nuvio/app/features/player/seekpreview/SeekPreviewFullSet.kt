@@ -382,7 +382,11 @@ internal class SeekPreviewFullSet(
                     delay(PausePollMs)
                     continue
                 }
-                val sweeper = !covered && (number == 1 || (number == 2 && limit >= 5))
+                // Fork: with only 1-2 picture-makers (warm or hot phone), dragging comes first: the
+                // whole-bar pass waits, so the part under your finger gets pictures straight away.
+                // (Before, the only picture-maker kept sweeping the bar and the preview looked stuck.)
+                val fingerFirst = isScrubbing() && limit < 3
+                val sweeper = !covered && !fingerFirst && (number == 1 || (number == 2 && limit >= 5))
                 val second = queueLock.withLock {
                     if (sweeper) {
                         var next: Int? = null
@@ -642,7 +646,11 @@ internal class SeekPreviewFullSet(
             reasons += "server said too many requests earlier"
         }
         when {
-            thermal >= 2 -> { limit = 1; reasons += "phone is hot" }
+            thermal >= 2 -> {
+                // While you drag, 2 for a few seconds; otherwise 1 so the phone cools down.
+                limit = if (isScrubbing()) minOf(limit, 2) else 1
+                reasons += if (isScrubbing()) "phone is hot, 2 while dragging" else "phone is hot"
+            }
             thermal == 1 -> { limit = (limit + 1) / 2; reasons += "phone is warm" }
         }
         val note = "$limit picture-makers (${reasons.joinToString(", ")})"
