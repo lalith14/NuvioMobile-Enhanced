@@ -58,10 +58,10 @@ object SmoothnessMode {
     }
 
     /**
-     * "Seek-bar pictures from a 1080p copy" (on by default): for 4K films, a cached 1080p version of
+     * "Seek-bar pictures from a 1080p copy" (off by default until the matching is reliable): for 4K films, a cached 1080p version of
      * the same cut in the sources makes the pictures (faster, cooler phone).
      */
-    var seekPreviewsFromCopy: Boolean by mutableStateOf(SmoothnessPlatform.loadBoolean(SeekPreviewsCopyKey) ?: true)
+    var seekPreviewsFromCopy: Boolean by mutableStateOf(SmoothnessPlatform.loadBoolean(SeekPreviewsCopyKey) ?: false)
         private set
 
     fun updateSeekPreviewsFromCopy(enabled: Boolean) {

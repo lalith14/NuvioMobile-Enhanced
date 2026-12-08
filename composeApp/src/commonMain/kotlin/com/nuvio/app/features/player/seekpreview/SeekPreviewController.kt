@@ -204,7 +204,7 @@ internal class SeekPreviewController(
                 near?.let { frame = it }
             }
         }
-        // Fork: never leave a picture from more than 5 minutes away up (e.g. from the last drag);
+        // Fork: never leave a picture from more than a minute away up (it looked stuck on one picture);
         // the loading circle shows until a close one arrives.
         frame?.let { shown ->
             if (abs(shown.positionMs - bucket) > FarPictureMs) {
@@ -583,7 +583,7 @@ internal class SeekPreviewController(
 }
 
 /** Fork: pictures further than this from the finger aren't shown. */
-private const val FarPictureMs = 300_000L
+private const val FarPictureMs = 60_000L
 
 internal fun bucketFor(positionMs: Long, durationMs: Long): Long {
     val bucketMs = (durationMs / BucketsPerTitle).coerceIn(MinBucketMs, MaxBucketMs)

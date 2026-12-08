@@ -63,7 +63,7 @@ private const val FingerRefocusEveryMs = 1000L
 private const val WorkerStartStaggerMs = 1500L
 
 /** A saved picture further than this from the finger isn't shown (the loading circle instead). */
-private const val MaxShownDistanceS = 300
+private const val MaxShownDistanceS = 60
 
 /** Fork: the background grid while watching (one picture every 30 s across the movie)... */
 private const val BaseStepS = 30
@@ -76,7 +76,9 @@ private const val IdlePollMs = 1_000L
 private const val IdleHangUpMs = 20_000L
 
 /** Fork: the video plays smoothly this long before the picture-makers start (heavy files stuttered at start). */
-private const val SettleBeforeStartMs = 10_000L
+// Fork: no wait before starting (like the main build): the 10 s wait for 4K made the first
+// pictures late; buffering still pauses the picture-makers.
+private const val SettleBeforeStartMs = 0L
 
 /** Fork: the settle wait for 1080p or smaller (they don't struggle at the start like 4K/HDR). */
 private const val LightSettleBeforeStartMs = 0L
@@ -595,7 +597,7 @@ internal class SeekPreviewFullSet(
             settled = true
             InAppLogger.info(
                 Tag,
-                if (settleMs == 0L) "${height}p video: starting the picture-makers at once (no settle wait needed)"
+                if (settleMs == 0L) "${if (height > 0) "${height}p" else "size not known yet"}: starting the picture-makers at once"
                 else "video played smoothly for ${settleMs / 1000} s (${if (height > 0) "${height}p" else "size not known"}): starting the picture-makers",
             )
             return null
