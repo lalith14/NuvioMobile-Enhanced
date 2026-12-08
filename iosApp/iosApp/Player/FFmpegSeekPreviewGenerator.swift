@@ -46,6 +46,8 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
     private var usingHardware = false
     private var hardwareStartError: String?
     private var hdrLogged = false
+    /// Fork: this picture-maker is using the shared libplacebo colour engine (released on close).
+    private var placeboRetained = false
     private static let noPtsValue = Int64.min
 
     init(url: String, headers: [String: String]) {
@@ -56,6 +58,13 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
 
     deinit {
         releaseResources()
+        releasePlacebo()
+    }
+
+    private func releasePlacebo() {
+        guard placeboRetained else { return }
+        placeboRetained = false
+        SeekPreviewPlacebo.shared.release()
     }
 
     func frameJpeg(positionMs: Int64, maxWidth: Int32) -> Data? {
@@ -266,6 +275,7 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
         lock.lock()
         defer { lock.unlock() }
         releaseResources()
+        releasePlacebo()
     }
 
     // MARK: Opening
@@ -813,6 +823,28 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
             dolbyVisionProfile = 5
             videoDescription = (videoDescription ?? "") +
                 ", Dolby Vision found in the frames with no normal picture underneath (profile 5: colours from Dolby's data)"
+        }
+        // Fork: HDR10 / HLG / Dolby Vision pictures from the player's own colour engine (libplacebo), so
+        // they get the same colours as the video. The hand-made conversions below are the fallback.
+        let placeboDolbyTransfer = Self.dolbyTransfer(profile: dolbyVisionProfile, compatibility: dolbyCompatibility)
+        var placeboTransfer = frame.pointee.color_trc
+        if placeboTransfer != AVCOL_TRC_SMPTE2084, placeboTransfer != AVCOL_TRC_ARIB_STD_B67 {
+            placeboTransfer = placeboDolbyTransfer
+        }
+        if dolbyVisionProfile == 5 || placeboTransfer == AVCOL_TRC_SMPTE2084 || placeboTransfer == AVCOL_TRC_ARIB_STD_B67 {
+            if !placeboRetained {
+                placeboRetained = true
+                SeekPreviewPlacebo.shared.retain()
+            }
+            if let picture = SeekPreviewPlacebo.shared.jpeg(
+                from: frame,
+                width: Int(targetWidth),
+                height: Int(targetHeight),
+                dolbyProfile: dolbyVisionProfile,
+                transferHint: placeboTransfer
+            ) {
+                return picture
+            }
         }
         if dolbyVisionProfile == 5 {
             // Fork: real colours using Dolby's per-frame instructions; black and white if they're missing.
