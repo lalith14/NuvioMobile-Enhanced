@@ -273,6 +273,7 @@ final class MPVPlayerBridgeImpl: NSObject, NuvioPlayerBridge {
     func getDurationMs() -> Int64 { return playerVC?.durationMs ?? 0 }
     func getPositionMs() -> Int64 { return playerVC?.positionMs ?? 0 }
     func networkSpeedBytesPerSecond() -> Int64 { return playerVC?.networkSpeedBytesPerSecond ?? -1 }
+    func bufferedAheadMs() -> Int64 { return playerVC?.bufferedAheadMs ?? -1 }
     func getBufferedMs() -> Int64 { return playerVC?.bufferedMs ?? 0 }
     func getPlaybackSpeed() -> Float { playerVC?.currentSpeed ?? 1.0 }
     func getVideoWidth() -> Int32 { Int32(playerVC?.currentVideoWidth ?? 0) }
@@ -564,6 +565,8 @@ final class MPVPlayerViewController: UIViewController {
     var positionMs: Int64 = 0
     var networkSpeedBytesPerSecond: Int64 = -1
     var bufferedMs: Int64 = 0
+    /// Fork: video downloaded ahead of the playing position (demuxer-cache-duration), or -1.
+    var bufferedAheadMs: Int64 = -1
     var currentSpeed: Float = 1.0
     var currentErrorMessage: String {
         errorStateLock.lock()
@@ -2403,6 +2406,7 @@ final class MPVPlayerViewController: UIViewController {
         let bufferedMs: Int64
         let speed: Float
         let networkSpeedBytesPerSecond: Int64
+        let bufferedAheadMs: Int64
     }
 
     func refreshPlaybackState() {
@@ -2446,6 +2450,7 @@ final class MPVPlayerViewController: UIViewController {
         let seeking = getFlag("seeking")
         let bufferingCache = getFlag("paused-for-cache")
         let cacheSpeed = getCacheSpeedBytesPerSecond()
+        let cacheAhead = getDouble("demuxer-cache-duration")
 
         return PlaybackStateSnapshot(
             isLoading: (idle && !paused && !eofReached) || seeking || bufferingCache,
@@ -2455,7 +2460,8 @@ final class MPVPlayerViewController: UIViewController {
             positionMs: Int64(max(position, 0) * 1000),
             bufferedMs: Int64(max(position + cached, 0) * 1000),
             speed: Float(speed > 0 ? speed : 1.0),
-            networkSpeedBytesPerSecond: cacheSpeed
+            networkSpeedBytesPerSecond: cacheSpeed,
+            bufferedAheadMs: cacheAhead.isFinite && cacheAhead >= 0 ? Int64(cacheAhead * 1000) : -1
         )
     }
 
@@ -2478,6 +2484,7 @@ final class MPVPlayerViewController: UIViewController {
         bufferedMs = snapshot.bufferedMs
         currentSpeed = snapshot.speed
         networkSpeedBytesPerSecond = snapshot.networkSpeedBytesPerSecond
+        bufferedAheadMs = snapshot.bufferedAheadMs
 
         positionSampleLock.lock()
         positionSampleMs = snapshot.positionMs

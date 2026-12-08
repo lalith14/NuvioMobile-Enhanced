@@ -8,5 +8,6 @@ internal actual object SeekPreviewDisk {
     actual fun list(setId: String): List<String> = emptyList()
     actual fun listSets(): List<String> = emptyList()
     actual fun delete(setId: String) = Unit
+    actual fun deleteFile(setId: String, name: String) = Unit
     actual fun sizeBytes(setId: String): Long = 0L
 }

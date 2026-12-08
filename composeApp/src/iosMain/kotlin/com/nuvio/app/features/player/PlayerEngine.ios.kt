@@ -149,6 +149,9 @@ actual fun PlatformPlayerSurface(
             override fun networkSpeedBytesPerSecond(): Long? =
                 bridge.networkSpeedBytesPerSecond().takeIf { it >= 0L }
 
+            override fun bufferedAheadMs(): Long? =
+                bridge.bufferedAheadMs().takeIf { it >= 0L }
+
             override val keepsPlaybackInBackground: Boolean
                 get() = bridge.getKeepsPlaybackInBackground()
 

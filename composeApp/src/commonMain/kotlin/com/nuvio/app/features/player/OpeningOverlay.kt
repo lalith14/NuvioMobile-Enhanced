@@ -12,6 +12,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -70,6 +71,10 @@ internal fun OpeningOverlay(
     message: String? = null,
     networkSpeed: String? = null,
     progress: Float? = null,
+    /** Fork: what it's waiting for and how long (changing lines, shown without fading). */
+    details: List<String> = emptyList(),
+    /** Fork: "Play now" while the video is being got ready; null hides it. */
+    onPlayNow: (() -> Unit)? = null,
 ) {
     val contentAlpha by animateFloatAsState(
         targetValue = 1f,
@@ -246,6 +251,36 @@ internal fun OpeningOverlay(
                             style = MaterialTheme.typography.labelSmall,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                    }
+                    if (details.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        details.forEach { line ->
+                            Text(
+                                text = line,
+                                color = Color.White.copy(alpha = 0.6f),
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 32.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                    if (onPlayNow != null) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Box(
+                            modifier = Modifier
+                                .background(Color.White.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
+                                .clickable(onClick = onPlayNow)
+                                .padding(horizontal = 18.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = "Play now",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
                     }
                     if (showHorizontalProgress) {
                         Spacer(modifier = Modifier.height(10.dp))

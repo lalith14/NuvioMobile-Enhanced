@@ -26,6 +26,12 @@ interface NuvioSeekPreviewGenerator {
     /** Fork: the video's length in ms once opened, or -1 when unknown. */
     fun durationMs(): Long
 
+    /** Fork: the picture at exactly this time (decoded forward), to compare a 1080p copy at the same moment. */
+    fun exactFrameJpeg(positionMs: Long, maxWidth: Int): NSData?
+
+    /** Fork: the time (ms) of the frame the last picture came from, or -1. */
+    fun lastFrameMs(): Long
+
     fun cancel()
 
     fun close()
@@ -80,6 +86,18 @@ private class BridgedSeekPreviewFrameSource(
     override fun lastTimings(): String? = generator.lastTimings()
 
     override fun durationMs(): Long? = generator.durationMs().takeIf { it > 0L }
+
+    override fun exactFrameJpeg(positionMs: Long, maxWidthPx: Int): ByteArray {
+        val bytes = autoreleasepool {
+            generator.exactFrameJpeg(positionMs, maxWidthPx)?.toByteArray()
+        }
+        if (bytes == null || bytes.isEmpty()) {
+            throw IllegalStateException(generator.lastError() ?: "no exact frame")
+        }
+        return bytes
+    }
+
+    override fun lastFrameMs(): Long? = generator.lastFrameMs().takeIf { it >= 0L }
 
     override fun cancel() = generator.cancel()
 

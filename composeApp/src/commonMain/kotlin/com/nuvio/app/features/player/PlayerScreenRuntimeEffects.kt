@@ -169,7 +169,8 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         // falling back to the next source. It has an effect only where that fallback applies.
         val startupTimeoutSeconds = playerSettingsUiState.streamAutoPlayFallbackStartupTimeoutSeconds
         delay(startupTimeoutSeconds * 1_000L)
-        if (!initialLoadCompleted && errorMessage == null) {
+        // Fork: a video that is open and getting ready on the opening screen has started.
+        if (!initialLoadCompleted && !openingPrepStarted && errorMessage == null) {
             tryFallbackToNextSourceAfterError(
                 getString(Res.string.player_error_source_startup_timeout, startupTimeoutSeconds),
             )
@@ -442,6 +443,7 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         activePlaybackSourceUrl,
         p2pResolvedSourceUrl,
         playbackSnapshot.isLoading,
+        playbackSnapshot.isOpening,
         playbackSnapshot.durationMs,
         activeInitialPositionMs,
         activeInitialProgressFraction,
@@ -450,7 +452,8 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         val controller = playerController ?: return@LaunchedEffect
         val controllerSourceUrl = playerControllerSourceUrl ?: return@LaunchedEffect
         if (!isControllerOnActivePlayback(controllerSourceUrl)) return@LaunchedEffect
-        if (initialSeekApplied || playbackSnapshot.isLoading) return@LaunchedEffect
+        // Fork: also wait until the file is open (a video held paused on the opening screen isn't "loading").
+        if (initialSeekApplied || playbackSnapshot.isLoading || playbackSnapshot.isOpening) return@LaunchedEffect
         if (isPartySynced && PartyRepository.playback.value != null) {
             initialSeekApplied = true
             return@LaunchedEffect
@@ -477,6 +480,7 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
     }
 
     BindPlayerUiVisibilityEffects()
+    BindOpeningPrepEffects()
     BindPlayerMetadataAndSkipEffects()
     BindPartyEffects()
     BindDiscordRpcEffects()

@@ -17,6 +17,12 @@ internal interface SeekPreviewFrameSource {
     /** Fork: the video's length once opened (null where unknown), to check a lighter copy is the same cut. */
     fun durationMs(): Long? = null
 
+    /** Fork: the picture at exactly this time (decoded forward from the full picture before it), or null where not supported. Throws on errors. */
+    fun exactFrameJpeg(positionMs: Long, maxWidthPx: Int): ByteArray? = null
+
+    /** Fork: the time (ms) of the frame the last picture was made from (a full picture is a little before the asked time), or null. */
+    fun lastFrameMs(): Long? = null
+
     fun cancel() = Unit
 
     fun close()

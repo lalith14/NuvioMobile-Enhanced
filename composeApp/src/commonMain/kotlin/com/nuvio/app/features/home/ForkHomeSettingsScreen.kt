@@ -356,6 +356,19 @@ internal fun ForkHomeSettingsScreen(onBack: () -> Unit, page: Int = ForkSettings
                             },
                         )
                         SettingsGroupDivider(isTablet = isTablet)
+                        SettingsNavigationRow(
+                            title = "Prepare before playing: ${SmoothnessMode.prepareBeforePlaying.label}",
+                            description = SmoothnessMode.prepareBeforePlaying.description +
+                                " The opening screen shows what it's waiting for and how long is left. Tap to change.",
+                            isTablet = isTablet,
+                            onClick = {
+                                val modes = com.nuvio.app.core.ui.smooth.PrepareBeforePlaying.entries
+                                val next = modes[(SmoothnessMode.prepareBeforePlaying.ordinal + 1) % modes.size]
+                                SmoothnessMode.updatePrepareBeforePlaying(next)
+                                ForkHome.log("setting changed: prepare before playing ${next.label}")
+                            },
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
                         SettingsSwitchRow(
                             title = "Seek-bar pictures from a 1080p copy",
                             description = "For 4K films: if a cached 1080p version of the same cut is in the sources, " +

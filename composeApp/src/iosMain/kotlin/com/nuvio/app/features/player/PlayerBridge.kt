@@ -111,6 +111,8 @@ interface NuvioPlayerBridge {
     fun getDurationMs(): Long
     fun getPositionMs(): Long
     fun networkSpeedBytesPerSecond(): Long
+    /** Fork: video downloaded ahead of the playing position in ms (mpv demuxer-cache-duration), or -1. */
+    fun bufferedAheadMs(): Long
     fun getBufferedMs(): Long
     fun getPlaybackSpeed(): Float
     fun getVideoWidth(): Int

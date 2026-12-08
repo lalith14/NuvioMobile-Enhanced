@@ -41,8 +41,9 @@ private const val Workers = 6
 private const val HeavyVideoWorkers = 3
 private const val UnknownVideoWorkers = 4
 
-/** Fork: once there's a picture every minute across the whole bar, fill the rest gently. */
+/** Fork: once there's a picture every minute across the whole bar, fill the rest gently (1 for 4K/HDR). */
 private const val CoveredWorkers = 2
+private const val CoveredHeavyWorkers = 1
 private const val MaxDecodedInMemory = 30
 private const val WorkerGiveUpAfterFailures = 6
 private const val MaxTotalBytes = 1_500L * 1024 * 1024
@@ -59,8 +60,8 @@ private const val FingerRefocusAfterS = 30
 /** At most one re-plan for the finger per this long (dragging back and forth re-planned ~30×/s). */
 private const val FingerRefocusEveryMs = 1000L
 
-/** Workers start in pairs this far apart, so the video itself gets going first. */
-private const val WorkerStartStaggerMs = 1500L
+/** Workers start in pairs this far apart (was 1.5 s; the connection is opened early now, so the bar fills sooner). */
+private const val WorkerStartStaggerMs = 500L
 
 /** A saved picture further than this from the finger isn't shown (the loading circle instead). */
 private const val MaxShownDistanceS = 60
@@ -90,6 +91,12 @@ private const val OpenRequests = 4
 
 /** Fork: requests counted for checking one lighter copy (its 5 comparison pictures). */
 private const val ChecksPerCopyRequests = 5
+
+/** Fork: pictures for the opening screen: every 10 s within a minute of where you start, plus every 5 minutes, at most this many. */
+private const val OpeningPictures = 30
+
+/** Fork: while pictures come from a 1080p copy, check it still matches the playing file every this many pictures. */
+private const val CopyRecheckEvery = 60
 
 /** Fork: after the server says "too many requests": wait 2 s, doubling up to 30 s, then 1 picture-maker. */
 private const val RateLimitFirstWaitMs = 2_000L
@@ -163,6 +170,17 @@ internal class SeekPreviewFullSet(
     private var pictureHeaders = headers
     private var copySearchStarted = false
     private var copyJob: Job? = null
+    /** Fork: the copy's scenes are this much later (+) or earlier (-) than the playing file's. */
+    @Volatile
+    private var pictureShiftMs = 0L
+    private var copyLabel: String? = null
+    private val fromCopy = HashSet<Int>()
+    private var copyPicturesSinceCheck = 0
+    private var copyRecheckRunning = false
+    private var copyRecheckFailures = 0
+    /** Fork: the exact time of the frame behind each picture of the playing file made this session. */
+    private val frameTimes = HashMap<Int, Long>()
+    private val frameTimesLock = SynchronizedObject()
 
     // Fork: picture-maker 1's connection, opened as soon as the player has the link (before the
     // video's length is known), so the first pictures don't wait 3-6 s to connect.
@@ -461,8 +479,13 @@ internal class SeekPreviewFullSet(
                             openedUrl = wantedUrl
                         }
                             ?: throw IllegalStateException("no frame source for this stream")
-                        val jpeg = active.frameJpeg(second * 1000L, FullSetWidthPx)
-                        jpeg to active.lastTimings()
+                        val fromCopyNow = wantedUrl != url
+                        val askMs = second * 1000L + if (fromCopyNow) pictureShiftMs else 0L
+                        val jpeg = active.frameJpeg(askMs.coerceAtLeast(0L), FullSetWidthPx)
+                        if (!fromCopyNow) {
+                            active.lastFrameMs()?.let { at -> synchronized(frameTimesLock) { frameTimes[second] = at } }
+                        }
+                        Triple(jpeg, active.lastTimings(), fromCopyNow)
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -526,10 +549,15 @@ internal class SeekPreviewFullSet(
                 available += second
                 made++
                 pictureMsTotal += tookMs
+                if (result.third) {
+                    synchronized(frameTimesLock) { fromCopy += second }
+                    maybeRecheckCopy()
+                }
                 if (verbose) {
                     InAppLogger.debug(
                         Tag,
-                        "worker $number${if (sweeper) " (whole bar)" else ""}: ${second}s in $tookMs ms, ${bytes.size / 1024} KB" +
+                        "worker $number${if (sweeper) " (whole bar)" else ""}${if (result.third) " (1080p copy)" else ""}: " +
+                            "${second}s in $tookMs ms, ${bytes.size / 1024} KB" +
                             (result.second?.let { " [$it]" } ?: ""),
                     )
                 }
@@ -639,9 +667,17 @@ internal class SeekPreviewFullSet(
                 null -> "video size not known yet"
             },
         )
-        if (covered && !isScrubbing() && limit > CoveredWorkers) {
-            limit = CoveredWorkers
-            reasons += "bar already covered, filling gaps gently"
+        if (covered && !isScrubbing()) {
+            val gentle = if (heavyVideo == true) CoveredHeavyWorkers else CoveredWorkers
+            if (limit > gentle) {
+                limit = gentle
+                reasons += "bar already covered, filling gaps gently"
+            }
+            // Fork: with the bar covered and the phone warm, rest until you drag or it cools down.
+            if (thermal >= 1) {
+                limit = 0
+                reasons += "bar covered and phone ${thermalName(thermal)}: resting until you drag or it cools"
+            }
         }
         if (rateLimited) {
             limit = 1
@@ -650,10 +686,10 @@ internal class SeekPreviewFullSet(
         when {
             thermal >= 2 -> {
                 // While you drag, 2 for a few seconds; otherwise 1 so the phone cools down.
-                limit = if (isScrubbing()) minOf(limit, 2) else 1
+                limit = if (isScrubbing()) minOf(limit, 2) else minOf(limit, 1)
                 reasons += if (isScrubbing()) "phone is hot, 2 while dragging" else "phone is hot"
             }
-            thermal == 1 -> { limit = (limit + 1) / 2; reasons += "phone is warm" }
+            thermal == 1 && limit > 0 -> { limit = (limit + 1) / 2; reasons += "phone is warm" }
         }
         val note = "$limit picture-makers (${reasons.joinToString(", ")})"
         if (note != lastLimitNote) {
@@ -683,7 +719,11 @@ internal class SeekPreviewFullSet(
         copySearchStarted = true
         copyJob = scope.launch(workDispatcher) {
             val checks = waitForCheckPictures() ?: return@launch
-            InAppLogger.info(Tag, "4K film: looking for a cached 1080p copy (checking at ${checks.joinToString { "${it}s" }})")
+            InAppLogger.info(
+                Tag,
+                "4K film: looking for a cached 1080p copy (comparing the exact moments " +
+                    "${checks.joinToString { "${it.second}s=${it.frameMs} ms" }})",
+            )
             val streams = runCatching { finder() }.getOrElse {
                 InAppLogger.warn(Tag, "source list failed: ${it.message}")
                 emptyList()
@@ -693,39 +733,60 @@ internal class SeekPreviewFullSet(
                 InAppLogger.info(Tag, "no cached 1080p copy among ${streams.size} sources; staying on the playing file")
                 return@launch
             }
+            val searchMark = TimeSource.Monotonic.markNow()
             val match = SeekPreviewCopies.findMatch(
                 candidates = candidates,
                 ownDurationMs = durationS * 1000L,
-                checkSeconds = checks,
-                ownJpeg = { second -> SeekPreviewDisk.read(setId, "$second.jpg") },
+                checks = checks,
                 open = { candidate ->
-                    RequestBudget.add(OpenRequests + ChecksPerCopyRequests)
+                    // Opening, the length, 5 exact moments and a possible ±3 s search (about 25 short reads).
+                    RequestBudget.add(OpenRequests + ChecksPerCopyRequests * 3)
                     openSeekPreviewFrameSource(candidate.url, candidate.headers)
                 },
                 widthPx = FullSetWidthPx,
             )
             if (match == null) {
-                InAppLogger.info(Tag, "no matching 1080p copy; staying on the playing file")
+                InAppLogger.info(
+                    Tag,
+                    "no matching 1080p copy after ${searchMark.elapsedNow().inWholeSeconds} s; staying on the playing file",
+                )
                 return@launch
             }
-            runCatching { match.second.close() }
+            runCatching { match.source.close() }
             if (closed) return@launch
-            pictureHeaders = match.first.headers
-            pictureUrl = match.first.url
+            pictureShiftMs = match.shiftMs
+            copyLabel = match.candidate.label
+            pictureHeaders = match.candidate.headers
+            pictureUrl = match.candidate.url
             heavyVideo = false
-            InAppLogger.info(Tag, "seek-bar pictures now come from the 1080p copy (${match.first.label}); up to $Workers picture-makers")
+            InAppLogger.info(
+                Tag,
+                "seek-bar pictures now come from the 1080p copy (${match.candidate.label}" +
+                    (if (match.shiftMs != 0L) ", its scenes ${match.shiftMs} ms ${if (match.shiftMs > 0) "later" else "earlier"}" else "") +
+                    "); found in ${searchMark.elapsedNow().inWholeSeconds} s; up to $Workers picture-makers; " +
+                    "checked again every $CopyRecheckEvery pictures",
+            )
         }
     }
 
-    /** Five saved seconds spread over the film (not the first 2 or last 5 minutes), or null if closed. */
-    private suspend fun waitForCheckPictures(): List<Int>? {
+    /**
+     * Five pictures of the playing file spread over the film (not the first 2 or last 5 minutes),
+     * made this session so the exact time of each frame is known, or null if closed.
+     */
+    private suspend fun waitForCheckPictures(): List<SeekPreviewCheckPicture>? {
         val from = 120
         val to = (durationS - 300).coerceAtLeast(from + 50)
         val waitMark = TimeSource.Monotonic.markNow()
         while (!closed) {
-            val inside = runCatching { available.toList() }.getOrDefault(emptyList()).filter { it in from..to }.sorted()
+            val timed = synchronized(frameTimesLock) { HashMap(frameTimes) }
+            val inside = timed.keys.filter { it in from..to }.sorted()
             if (inside.size >= 5) {
-                return (0 until 5).map { i -> inside[(i * (inside.size - 1)) / 4] }
+                val chosen = (0 until 5).map { i -> inside[(i * (inside.size - 1)) / 4] }
+                val pictures = chosen.mapNotNull { second ->
+                    val jpeg = SeekPreviewDisk.read(setId, "$second.jpg") ?: return@mapNotNull null
+                    SeekPreviewCheckPicture(second, timed.getValue(second), jpeg)
+                }
+                if (pictures.size >= 3) return pictures
             }
             if (waitMark.elapsedNow().inWholeSeconds > 180) {
                 InAppLogger.info(Tag, "4K film: not enough pictures to compare a copy with after 3 min; staying on the playing file")
@@ -734,6 +795,90 @@ internal class SeekPreviewFullSet(
             delay(2_000L)
         }
         return null
+    }
+
+    /**
+     * Fork: every [CopyRecheckEvery] pictures from the 1080p copy, compare one moment again with the
+     * playing file. Two misses in a row: back to the playing file, and the copy's pictures are deleted.
+     */
+    private fun maybeRecheckCopy() {
+        if (pictureUrl == url || copyRecheckRunning || closed) return
+        copyPicturesSinceCheck++
+        if (copyPicturesSinceCheck < CopyRecheckEvery) return
+        copyPicturesSinceCheck = 0
+        copyRecheckRunning = true
+        val copyUrl = pictureUrl
+        val copyHeaders = pictureHeaders
+        val shift = pictureShiftMs
+        scope.launch(workDispatcher) {
+            var own: SeekPreviewFrameSource? = null
+            var copy: SeekPreviewFrameSource? = null
+            try {
+                val candidates = runCatching { available.toList() }.getOrDefault(emptyList()).filter { it in 120..(durationS - 300) }
+                val second = candidates.randomOrNull() ?: return@launch
+                RequestBudget.add(OpenRequests * 2 + 2)
+                own = openSeekPreviewFrameSource(url, headers) ?: return@launch
+                val ownJpeg = own.frameJpeg(second * 1000L, FullSetWidthPx) ?: return@launch
+                val ownMs = own.lastFrameMs() ?: return@launch
+                copy = openSeekPreviewFrameSource(copyUrl, copyHeaders) ?: return@launch
+                val copyJpeg = (copy.exactFrameJpeg(ownMs + shift, FullSetWidthPx) ?: copy.frameJpeg(ownMs + shift, FullSetWidthPx))
+                    ?: return@launch
+                val verdict = SeekPreviewCopies.sameScene(ownJpeg, copyJpeg)
+                if (verdict == null) {
+                    InAppLogger.info(Tag, "copy re-check at ${second}s: too dark or flat to tell, trying again later")
+                    return@launch
+                }
+                if (verdict.first) {
+                    copyRecheckFailures = 0
+                    InAppLogger.info(Tag, "copy re-check at ${second}s: still the same (${verdict.second}%)")
+                    return@launch
+                }
+                copyRecheckFailures++
+                InAppLogger.warn(Tag, "copy re-check at ${second}s: different (${verdict.second}%), miss $copyRecheckFailures of 2")
+                if (copyRecheckFailures >= 2 && !closed) {
+                    val removed = synchronized(frameTimesLock) { fromCopy.toList().also { fromCopy.clear() } }
+                    pictureUrl = url
+                    pictureHeaders = headers
+                    pictureShiftMs = 0L
+                    heavyVideo = true
+                    removed.forEach { removedSecond ->
+                        available -= removedSecond
+                        SeekPreviewDisk.deleteFile(setId, "$removedSecond.jpg")
+                    }
+                    InAppLogger.warn(
+                        Tag,
+                        "the 1080p copy (${copyLabel ?: "?"}) drifted from the playing file: back to the playing file, " +
+                            "${removed.size} copy pictures removed and made again",
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                InAppLogger.info(Tag, "copy re-check failed: ${error.message}; trying again later")
+            } finally {
+                own?.let { closeSource(it) }
+                copy?.let { closeSource(it) }
+                copyRecheckRunning = false
+            }
+        }
+    }
+
+    /**
+     * Fork: for the opening screen: how many of the first pictures (every 10 s within a minute of
+     * [anchorMs] and every 5 minutes, at most [OpeningPictures]) are ready, out of how many; null
+     * before the video's length is known. [blocked] says why pictures can't be made now (not waited for).
+     */
+    fun openingStatus(anchorMs: Long): SeekPreviewOpeningStatus? {
+        if (durationS <= 0 || job == null) return null
+        val anchor = ((anchorMs / 1000L).toInt() / FullSetStepS) * FullSetStepS
+        val grid = fullGrid(durationS)
+        val wanted = LinkedHashSet<Int>()
+        grid.filter { abs(it - anchor) <= FineAroundS }.sortedBy { abs(it - anchor) }.forEach { wanted += it }
+        grid.filter { it % 300 == 0 }.forEach { wanted += it }
+        val target = wanted.take(OpeningPictures)
+        val have = runCatching { target.count { it in available } }.getOrDefault(0)
+        val blocked = blockedReason() ?: if (aliveWorkers <= 0) "picture-makers stopped" else null
+        return SeekPreviewOpeningStatus(ready = have, wanted = target.size, total = available.size, blocked = blocked)
     }
 
     private fun isHeavyVideo(description: String?): Boolean? {
@@ -910,3 +1055,6 @@ internal class SeekPreviewFullSet(
         }
     }
 }
+
+/** Fork: seek-bar pictures ready for the opening screen. */
+internal class SeekPreviewOpeningStatus(val ready: Int, val wanted: Int, val total: Int, val blocked: String?)

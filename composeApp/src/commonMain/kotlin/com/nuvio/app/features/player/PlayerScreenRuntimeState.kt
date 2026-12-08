@@ -196,6 +196,13 @@ internal class PlayerScreenRuntime(
     var seekProgressSyncJob by mutableStateOf<Job?>(null)
     var accumulatedSeekState by mutableStateOf<PlayerAccumulatedSeekState?>(null)
     var initialLoadCompleted by mutableStateOf(false)
+    /** Fork: the video waits paused on the opening screen while it gets ready (Prepare before playing). */
+    var openingHold by mutableStateOf(false)
+    /** Fork: the video is open and the opening screen is preparing (counts as started for the source timeout). */
+    var openingPrepStarted by mutableStateOf(false)
+    var openingPlayNowRequested by mutableStateOf(false)
+    /** Fork: what the opening screen says (why it's loading, how long so far and how long is left). */
+    var openingStatus by mutableStateOf<OpeningStatus?>(null)
     var isMiniPresentation by mutableStateOf(false)
     var speedBoostRestoreSpeed by mutableStateOf<Float?>(null)
     var isHoldToSpeedGestureActive by mutableStateOf(false)

@@ -55,6 +55,10 @@ internal actual object SeekPreviewDisk {
         NSFileManager.defaultManager.removeItemAtPath(folder(setId), error = null)
     }
 
+    actual fun deleteFile(setId: String, name: String) {
+        NSFileManager.defaultManager.removeItemAtPath("${folder(setId)}/$name", error = null)
+    }
+
     actual fun sizeBytes(setId: String): Long {
         val manager = NSFileManager.defaultManager
         return list(setId).sumOf { name ->

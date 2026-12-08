@@ -18,6 +18,8 @@ interface PlayerEngineController {
     fun showCastDialog() {}
     fun setPlaybackSpeed(speed: Float)
     fun networkSpeedBytesPerSecond(): Long? = null
+    /** Fork: seconds of video downloaded ahead of the playing position (ms), or null where unknown. */
+    fun bufferedAheadMs(): Long? = null
     fun currentPlayerVolume(): PlayerAudioLevel = PlayerAudioLevel(
         fraction = 1f,
         isMuted = false,

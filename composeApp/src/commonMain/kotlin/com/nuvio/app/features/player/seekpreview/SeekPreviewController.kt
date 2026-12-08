@@ -127,7 +127,11 @@ internal class SeekPreviewController(
     init {
         // Fork: connect for the seek-bar pictures while the player is still opening the video.
         fullSet?.prewarm()
+        SeekPreviewOpening.current = this
     }
+
+    /** Fork: seek-bar pictures ready for the opening screen (null when there's no picture set). */
+    fun openingStatus(anchorMs: Long): SeekPreviewOpeningStatus? = fullSet?.openingStatus(anchorMs)
 
     private var fullSetShowJob: Job? = null
     private var lastLoggedSavedSecond = -1
@@ -483,6 +487,7 @@ internal class SeekPreviewController(
     }
 
     fun dispose() {
+        if (SeekPreviewOpening.current === this) SeekPreviewOpening.current = null
         fullSet?.stop()
         disposed = true
         feed?.close()
@@ -603,4 +608,10 @@ internal fun rememberSeekPreviewController(
         onDispose { controller?.dispose() }
     }
     return controller
+}
+
+/** Fork: the seek-bar picture maker of the video that is opening, for the opening screen's progress. */
+internal object SeekPreviewOpening {
+    @kotlin.concurrent.Volatile
+    var current: SeekPreviewController? = null
 }

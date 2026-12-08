@@ -6,6 +6,7 @@ import Libavformat
 import Libavutil
 import Libswscale
 import UIKit
+import VideoToolbox
 
 // MARK: - Seek-bar preview frames (FFmpeg)
 
@@ -53,8 +54,26 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
     }
 
     func frameJpeg(positionMs: Int64, maxWidth: Int32) -> Data? {
+        picture(positionMs: positionMs, maxWidth: maxWidth, exact: false)
+    }
+
+    /// Fork: the picture at exactly [positionMs] (decodes forward from the full picture before it),
+    /// used to compare a 1080p copy with the playing file at the very same moment.
+    func exactFrameJpeg(positionMs: Int64, maxWidth: Int32) -> Data? {
+        picture(positionMs: positionMs, maxWidth: maxWidth, exact: true)
+    }
+
+    /// Fork: the time (ms) of the frame the last picture was made from, or -1.
+    func lastFrameMs() -> Int64 {
         lock.lock()
         defer { lock.unlock() }
+        return lastFrameMsValue
+    }
+
+    private func picture(positionMs: Int64, maxWidth: Int32, exact: Bool) -> Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        lastFrameMsValue = -1
         lastErrorMessage = nil
         lastTimingNote = nil
         guard !abortFlag.isSet else {
@@ -73,14 +92,23 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
             formatContext: formatContext,
             codecContext: codecContext,
             positionMs: positionMs,
-            maxWidth: maxWidth
+            maxWidth: maxWidth,
+            exact: exact
         )
         // Fork: per-picture timings for the debug log (connect only when it happened in this call).
         let bytesAfter = self.formatContext?.pointee.pb?.pointee.bytes_read ?? bytesBefore
         var parts: [String] = []
         if opensNow { parts.append("connect \(Self.ms(callStart, afterOpen)) ms") }
         parts.append(contentsOf: stepTimings)
-        parts.append("\(max(0, bytesAfter - bytesBefore) / 1024) KB downloaded")
+        let downloaded = max(0, bytesAfter - bytesBefore)
+        parts.append("\(downloaded / 1024) KB downloaded")
+        if result != nil, !exact, downloaded > 0 {
+            // Fork: remember how big a full picture is here, to ask for the right amount next time.
+            recentPictureBytes.append(Int64(downloaded))
+            if recentPictureBytes.count > 8 { recentPictureBytes.removeFirst() }
+        }
+        if let requestNote { parts.append(requestNote) }
+        requestNote = nil
         parts.append(usingDirectLink ? "TorBox direct" : "normal link")
         lastTimingNote = parts.joined(separator: ", ")
         stepTimings = []
@@ -101,6 +129,26 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
 
     private var stepTimings: [String] = []
     private var lastTimingNote: String?
+    private var lastFrameMsValue: Int64 = -1
+    /// Fork: the time of the frame the exact decoder stopped at, so the next exact picture a little
+    /// later carries on from there instead of jumping back and downloading the same part again.
+    private var exactDecoderAtMs: Int64 = Int64.min
+    private static let exactCarryOnMs: Int64 = 6_000
+    private static let maxPacketsForExactFrame = 1_500
+
+    // Fork: shrink pictures on the graphics chip (no full-size 4K copy to the main processor).
+    private var transferSession: VTPixelTransferSession?
+    private var chipShrinkOff = false
+    private var chipShrinkLogged = false
+
+    // Fork: ask the server for about one full picture per request (sized from the file's index or the
+    // last pictures) instead of fixed 1 MB pieces, so a 4K picture usually arrives in one go.
+    private var recentPictureBytes: [Int64] = []
+    private var currentRequestBytes: Int64 = 1_048_576
+    private var requestTuningOff = false
+    private var requestNote: String?
+    private static let minRequestBytes: Int64 = 256 * 1024
+    private static let maxRequestBytes: Int64 = 6 * 1024 * 1024
     /// Fork: the address actually opened (the direct TorBox one when the link redirects there).
     private var inputURL: String?
     private var usingDirectLink = false
@@ -121,30 +169,47 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
         formatContext: UnsafeMutablePointer<AVFormatContext>,
         codecContext: UnsafeMutablePointer<AVCodecContext>,
         positionMs: Int64,
-        maxWidth: Int32
+        maxWidth: Int32,
+        exact: Bool
     ) -> Data? {
         let decodeStart = Date()
-        var decoded = decodeKeyframe(
-            formatContext: formatContext,
-            codecContext: codecContext,
-            positionMs: max(0, positionMs)
-        )
+        func decode(_ context: UnsafeMutablePointer<AVCodecContext>) -> UnsafeMutablePointer<AVFrame>? {
+            exact
+                ? decodeExactFrame(formatContext: formatContext, codecContext: context, positionMs: max(0, positionMs))
+                : decodeKeyframe(formatContext: formatContext, codecContext: context, positionMs: max(0, positionMs))
+        }
+        var decoded = decode(codecContext)
         // Fork: if the video chip can't decode this file, switch this picture-maker to software once.
         if decoded == nil, decoderKind == nil, usingHardware, !abortFlag.isSet {
             let reason = lastErrorMessage ?? "no frame"
             if openDecoder(hardware: false), let softwareContext = self.codecContext {
                 decoderKind = "software (video chip failed: \(reason))"
-                decoded = decodeKeyframe(
-                    formatContext: formatContext,
-                    codecContext: softwareContext,
-                    positionMs: max(0, positionMs)
-                )
+                exactDecoderAtMs = Int64.min
+                decoded = decode(softwareContext)
             }
         }
         let afterDecode = Date()
-        stepTimings.append("jump+read+decode \(Self.ms(decodeStart, afterDecode)) ms")
+        stepTimings.append("\(exact ? "exact frame" : "jump+read+decode") \(Self.ms(decodeStart, afterDecode)) ms")
         guard let decodedFrame = decoded else { return nil }
-        // Video-chip frames live in GPU memory; copy them out (small) before shrinking.
+        noteDecoderKind(isHardware: decodedFrame.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue)
+        // Fork: shrink on the graphics chip first; only the small picture reaches the main processor.
+        if let shrunk = chipShrunkFrame(of: decodedFrame, maxWidth: Int(max(16, maxWidth))) {
+            let afterShrink = Date()
+            stepTimings.append("chip shrink \(Self.ms(afterDecode, afterShrink)) ms")
+            var small: UnsafeMutablePointer<AVFrame>? = shrunk.frame
+            var original: UnsafeMutablePointer<AVFrame>? = decodedFrame
+            let encoded = autoreleasepool { jpegData(from: shrunk.frame, maxWidth: Int(shrunk.frame.pointee.width)) }
+            CVPixelBufferUnlockBaseAddress(shrunk.buffer, .readOnly)
+            av_frame_free(&small)
+            av_frame_free(&original)
+            stepTimings.append("jpeg \(Self.ms(afterShrink, Date())) ms")
+            guard let data = encoded else {
+                lastErrorMessage = lastErrorMessage ?? "frame conversion failed"
+                return nil
+            }
+            return data
+        }
+        // Video-chip frames live in GPU memory; copy them out before shrinking (the old way, heavier).
         guard let frame = softwareCopy(of: decodedFrame) else {
             var failed: UnsafeMutablePointer<AVFrame>? = decodedFrame
             av_frame_free(&failed)
@@ -333,17 +398,7 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
     /// otherwise [frame] itself. Also records which decoder produced the first picture.
     private func softwareCopy(of frame: UnsafeMutablePointer<AVFrame>) -> UnsafeMutablePointer<AVFrame>? {
         let isHardware = frame.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue
-        if decoderKind == nil {
-            if isHardware {
-                decoderKind = "video chip"
-            } else if usingHardware {
-                decoderKind = "software (video chip passed it back)"
-            } else if let hardwareStartError {
-                decoderKind = "software (\(hardwareStartError))"
-            } else {
-                decoderKind = "software"
-            }
-        }
+        noteDecoderKind(isHardware: isHardware)
         guard isHardware else { return frame }
         guard let copy = av_frame_alloc() else { return nil }
         var copyPointer: UnsafeMutablePointer<AVFrame>? = copy
@@ -357,6 +412,116 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
         var original: UnsafeMutablePointer<AVFrame>? = frame
         av_frame_free(&original)
         return copy
+    }
+
+    /// Fork: records which decoder produced the first picture (for the log).
+    private func noteDecoderKind(isHardware: Bool) {
+        guard decoderKind == nil else { return }
+        if isHardware {
+            decoderKind = "video chip"
+        } else if usingHardware {
+            decoderKind = "software (video chip passed it back)"
+        } else if let hardwareStartError {
+            decoderKind = "software (\(hardwareStartError))"
+        } else {
+            decoderKind = "software"
+        }
+    }
+
+    /// Fork: a small copy of a video-chip frame, scaled on the graphics chip (VTPixelTransferSession)
+    /// and wrapped as an FFmpeg frame that points into it (no copying). The buffer stays locked until
+    /// the caller unlocks it. Nil (use the old way) for software frames or unusual pixel layouts.
+    private func chipShrunkFrame(
+        of frame: UnsafeMutablePointer<AVFrame>,
+        maxWidth: Int
+    ) -> (frame: UnsafeMutablePointer<AVFrame>, buffer: CVPixelBuffer)? {
+        guard !chipShrinkOff, frame.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue,
+              let raw = frame.pointee.data.3 else { return nil }
+        let source = Unmanaged<CVPixelBuffer>.fromOpaque(UnsafeRawPointer(raw)).takeUnretainedValue()
+        let pixelFormat = CVPixelBufferGetPixelFormatType(source)
+        let ffmpegFormat: AVPixelFormat
+        switch pixelFormat {
+        case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
+            ffmpegFormat = AV_PIX_FMT_NV12
+        case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr10BiPlanarFullRange:
+            ffmpegFormat = AV_PIX_FMT_P010LE
+        default:
+            chipShrinkOff = true
+            InAppLogBridge.shared.info(
+                tag: "Player/SeekPreview/Chip",
+                message: "graphics-chip shrinking not used: unusual pixel layout \(pixelFormat); shrinking on the main processor"
+            )
+            return nil
+        }
+        let sourceWidth = Int(frame.pointee.width)
+        let sourceHeight = Int(frame.pointee.height)
+        guard sourceWidth > 0, sourceHeight > 0 else { return nil }
+        var displayWidth = Double(sourceWidth)
+        let sampleAspect = frame.pointee.sample_aspect_ratio
+        if sampleAspect.num > 0, sampleAspect.den > 0 {
+            displayWidth *= Double(sampleAspect.num) / Double(sampleAspect.den)
+        }
+        let scale = min(1.0, Double(maxWidth) / displayWidth)
+        let targetWidth = max(2, Int((displayWidth * scale).rounded()) & ~1)
+        let targetHeight = max(2, Int((Double(sourceHeight) * scale).rounded()) & ~1)
+
+        if transferSession == nil {
+            var created: VTPixelTransferSession?
+            let status = VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &created)
+            guard status == noErr, let created else {
+                chipShrinkOff = true
+                InAppLogBridge.shared.warn(
+                    tag: "Player/SeekPreview/Chip",
+                    message: "graphics chip not available for shrinking (\(status)); shrinking on the main processor"
+                )
+                return nil
+            }
+            transferSession = created
+        }
+        guard let session = transferSession else { return nil }
+        var destination: CVPixelBuffer?
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()] as CFDictionary
+        let createStatus = CVPixelBufferCreate(
+            kCFAllocatorDefault, targetWidth, targetHeight, pixelFormat, attributes, &destination
+        )
+        guard createStatus == kCVReturnSuccess, let destination else { return nil }
+        // Same layout and colour tags as the source: the chip only scales, colours stay as they were.
+        CVBufferPropagateAttachments(source, destination)
+        let transferStatus = VTPixelTransferSessionTransferImage(session, from: source, to: destination)
+        guard transferStatus == noErr else {
+            chipShrinkOff = true
+            InAppLogBridge.shared.warn(
+                tag: "Player/SeekPreview/Chip",
+                message: "graphics-chip shrinking failed (\(transferStatus)); shrinking on the main processor from now on"
+            )
+            return nil
+        }
+        guard CVPixelBufferLockBaseAddress(destination, .readOnly) == kCVReturnSuccess else { return nil }
+        guard let luma = CVPixelBufferGetBaseAddressOfPlane(destination, 0),
+              let chroma = CVPixelBufferGetBaseAddressOfPlane(destination, 1),
+              let wrapper = av_frame_alloc() else {
+            CVPixelBufferUnlockBaseAddress(destination, .readOnly)
+            return nil
+        }
+        wrapper.pointee.width = Int32(targetWidth)
+        wrapper.pointee.height = Int32(targetHeight)
+        wrapper.pointee.format = ffmpegFormat.rawValue
+        wrapper.pointee.data.0 = luma.assumingMemoryBound(to: UInt8.self)
+        wrapper.pointee.data.1 = chroma.assumingMemoryBound(to: UInt8.self)
+        wrapper.pointee.linesize.0 = Int32(CVPixelBufferGetBytesPerRowOfPlane(destination, 0))
+        wrapper.pointee.linesize.1 = Int32(CVPixelBufferGetBytesPerRowOfPlane(destination, 1))
+        // Colour range, transfer (HDR), colour space and Dolby side data, as on the big frame.
+        _ = av_frame_copy_props(wrapper, frame)
+        wrapper.pointee.sample_aspect_ratio = AVRational(num: 1, den: 1)
+        if !chipShrinkLogged {
+            chipShrinkLogged = true
+            InAppLogBridge.shared.info(
+                tag: "Player/SeekPreview/Chip",
+                message: "pictures shrunk on the graphics chip: \(sourceWidth)x\(sourceHeight) -> \(targetWidth)x\(targetHeight), " +
+                    "no full-size copy to the main processor (less heat)"
+            )
+        }
+        return (wrapper, destination)
     }
 
     private func openInput(
@@ -425,22 +590,8 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
     ) -> UnsafeMutablePointer<AVFrame>? {
         guard let stream = formatContext.pointee.streams[Int(videoStreamIndex)] else { return nil }
 
-        let timeBase = stream.pointee.time_base
-        var target = av_rescale_q(positionMs, AVRational(num: 1, den: 1000), timeBase)
-        if stream.pointee.start_time != Self.noPtsValue {
-            target += stream.pointee.start_time
-        }
-        if av_seek_frame(formatContext, videoStreamIndex, target, AVSEEK_FLAG_BACKWARD) < 0 {
-            var globalTarget = positionMs * 1000
-            if formatContext.pointee.start_time != Self.noPtsValue {
-                globalTarget += formatContext.pointee.start_time
-            }
-            let globalResult = av_seek_frame(formatContext, -1, globalTarget, AVSEEK_FLAG_BACKWARD)
-            guard globalResult >= 0 else {
-                lastErrorMessage = "seek failed: \(Self.describe(globalResult))"
-                return nil
-            }
-        }
+        exactDecoderAtMs = Int64.min
+        guard seek(formatContext: formatContext, stream: stream, positionMs: positionMs) else { return nil }
         avcodec_flush_buffers(codecContext)
 
         guard let packet = av_packet_alloc() else { return nil }
@@ -464,11 +615,13 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
 
             _ = avcodec_send_packet(codecContext, packet)
             if avcodec_receive_frame(codecContext, frame) >= 0 {
+                lastFrameMsValue = frameMs(frame, stream: stream)
                 return frame
             }
             _ = avcodec_send_packet(codecContext, nil)
             let drainResult = avcodec_receive_frame(codecContext, frame)
             if drainResult >= 0 {
+                lastFrameMsValue = frameMs(frame, stream: stream)
                 return frame
             }
             lastErrorMessage = "decoder produced no frame: \(Self.describe(drainResult))"
@@ -478,6 +631,141 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
             lastErrorMessage = "cancelled"
         } else if videoPackets >= Self.maxVideoPacketsPerFrame {
             lastErrorMessage = "no keyframe within \(videoPackets) packets"
+        }
+        av_frame_free(&framePointer)
+        return nil
+    }
+
+    /// Fork: the frame's time in ms from the start of the video, or -1.
+    private func frameMs(_ frame: UnsafeMutablePointer<AVFrame>, stream: UnsafeMutablePointer<AVStream>) -> Int64 {
+        var pts = frame.pointee.best_effort_timestamp
+        if pts == Self.noPtsValue { pts = frame.pointee.pts }
+        guard pts != Self.noPtsValue else { return -1 }
+        if stream.pointee.start_time != Self.noPtsValue { pts -= stream.pointee.start_time }
+        return av_rescale_q(pts, stream.pointee.time_base, AVRational(num: 1, den: 1000))
+    }
+
+    /// Fork: jumps to the full picture at or before [positionMs], asking the server for about one
+    /// full picture's worth of data first.
+    private func seek(
+        formatContext: UnsafeMutablePointer<AVFormatContext>,
+        stream: UnsafeMutablePointer<AVStream>,
+        positionMs: Int64
+    ) -> Bool {
+        let timeBase = stream.pointee.time_base
+        var target = av_rescale_q(positionMs, AVRational(num: 1, den: 1000), timeBase)
+        if stream.pointee.start_time != Self.noPtsValue {
+            target += stream.pointee.start_time
+        }
+        tuneRequestSize(formatContext: formatContext, stream: stream, target: target)
+        if av_seek_frame(formatContext, videoStreamIndex, target, AVSEEK_FLAG_BACKWARD) < 0 {
+            var globalTarget = positionMs * 1000
+            if formatContext.pointee.start_time != Self.noPtsValue {
+                globalTarget += formatContext.pointee.start_time
+            }
+            let globalResult = av_seek_frame(formatContext, -1, globalTarget, AVSEEK_FLAG_BACKWARD)
+            guard globalResult >= 0 else {
+                lastErrorMessage = "seek failed: \(Self.describe(globalResult))"
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Fork: sets how much each server request asks for: the exact size of the full picture when the
+    /// file's index lists it (MP4), otherwise a little more than the last pictures needed (MKV), so a
+    /// picture comes in one request instead of several 1 MB pieces one after another.
+    private func tuneRequestSize(
+        formatContext: UnsafeMutablePointer<AVFormatContext>,
+        stream: UnsafeMutablePointer<AVStream>,
+        target: Int64
+    ) {
+        let address = inputURL ?? url
+        guard !requestTuningOff, address.hasPrefix("http"),
+              let io = formatContext.pointee.pb, let opaque = io.pointee.opaque else { return }
+        var wanted: Int64
+        var why: String
+        if let entry = avformat_index_get_entry_from_timestamp(stream, target, AVSEEK_FLAG_BACKWARD),
+           entry.pointee.size > 0 {
+            wanted = Int64(entry.pointee.size) + 64 * 1024
+            why = "size from the file's index"
+        } else if !recentPictureBytes.isEmpty {
+            let average = recentPictureBytes.reduce(0, +) / Int64(recentPictureBytes.count)
+            wanted = average + average / 4
+            why = "average of the last \(recentPictureBytes.count) pictures"
+        } else {
+            let width = stream.pointee.codecpar?.pointee.width ?? 0
+            wanted = width > 2000 ? 3 * 1024 * 1024 : 1024 * 1024
+            why = "first guess for \(width > 2000 ? "4K" : "this size")"
+        }
+        wanted = min(Self.maxRequestBytes, max(Self.minRequestBytes, wanted))
+        guard abs(wanted - currentRequestBytes) > currentRequestBytes / 8 else { return }
+        // 1 = AV_OPT_SEARCH_CHILDREN: the option lives on the HTTP connection inside the reader.
+        let result = av_opt_set(opaque, "request_size", "\(wanted)", 1)
+        if result >= 0 {
+            requestNote = "asks \(currentRequestBytes / 1024) -> \(wanted / 1024) KB per request (\(why))"
+            currentRequestBytes = wanted
+        } else {
+            requestTuningOff = true
+            InAppLogBridge.shared.info(
+                tag: "Player/SeekPreview/Request",
+                message: "request size can't be changed here (\(Self.describe(result))); staying at \(currentRequestBytes / 1024) KB"
+            )
+        }
+    }
+
+    /// Fork: the frame at exactly [positionMs]: from the full picture before it, decoding forward
+    /// (or carrying on from the last exact frame when it's up to 6 s earlier).
+    private func decodeExactFrame(
+        formatContext: UnsafeMutablePointer<AVFormatContext>,
+        codecContext: UnsafeMutablePointer<AVCodecContext>,
+        positionMs: Int64
+    ) -> UnsafeMutablePointer<AVFrame>? {
+        guard let stream = formatContext.pointee.streams[Int(videoStreamIndex)] else { return nil }
+        let carryOn = exactDecoderAtMs != Int64.min && positionMs > exactDecoderAtMs &&
+            positionMs - exactDecoderAtMs <= Self.exactCarryOnMs
+        exactDecoderAtMs = Int64.min
+        if !carryOn {
+            guard seek(formatContext: formatContext, stream: stream, positionMs: positionMs) else { return nil }
+            avcodec_flush_buffers(codecContext)
+        }
+        guard let packet = av_packet_alloc() else { return nil }
+        var packetPointer: UnsafeMutablePointer<AVPacket>? = packet
+        defer { av_packet_free(&packetPointer) }
+        guard let frame = av_frame_alloc() else { return nil }
+        var framePointer: UnsafeMutablePointer<AVFrame>? = frame
+        var videoPackets = 0
+        var flushed = false
+        while !abortFlag.isSet {
+            // Frames already decoded first (the decoder can hold a few after the last exact picture).
+            while avcodec_receive_frame(codecContext, frame) >= 0 {
+                let at = frameMs(frame, stream: stream)
+                if at >= 0, at + 20 >= positionMs {
+                    lastFrameMsValue = at
+                    exactDecoderAtMs = flushed ? Int64.min : at
+                    return frame
+                }
+                av_frame_unref(frame)
+            }
+            if flushed || videoPackets >= Self.maxPacketsForExactFrame { break }
+            let readResult = av_read_frame(formatContext, packet)
+            if readResult < 0 {
+                // End of file or a read error: let the decoder hand over what it still has.
+                lastErrorMessage = "read failed: \(Self.describe(readResult))"
+                _ = avcodec_send_packet(codecContext, nil)
+                flushed = true
+                continue
+            }
+            if packet.pointee.stream_index == videoStreamIndex {
+                videoPackets += 1
+                _ = avcodec_send_packet(codecContext, packet)
+            }
+            av_packet_unref(packet)
+        }
+        if abortFlag.isSet {
+            lastErrorMessage = "cancelled"
+        } else if videoPackets >= Self.maxPacketsForExactFrame {
+            lastErrorMessage = "exact frame not reached within \(videoPackets) packets"
         }
         av_frame_free(&framePointer)
         return nil
@@ -709,6 +997,11 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
     // MARK: Teardown
 
     private func releaseResources() {
+        if let session = transferSession {
+            VTPixelTransferSessionInvalidate(session)
+            transferSession = nil
+        }
+        exactDecoderAtMs = Int64.min
         if codecContext != nil {
             avcodec_free_context(&codecContext)
         }

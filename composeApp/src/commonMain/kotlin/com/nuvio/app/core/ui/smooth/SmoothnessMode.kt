@@ -19,6 +19,7 @@ object SmoothnessMode {
     private const val SeekPreviewsCopyKey = "fork_seek_previews_copy_v1"
     private const val MobileEssentialsKey = "fork_save_mobile_data_v2"
     private const val SeekPreviewDebugKey = "fork_seek_preview_debug_v1"
+    private const val PrepareBeforePlayingKey = "fork_prepare_before_playing_v1"
 
     var userEnabled: Boolean by mutableStateOf(SmoothnessPlatform.loadBoolean(UserEnabledKey) ?: false)
         private set
@@ -63,6 +64,23 @@ object SmoothnessMode {
      */
     var seekPreviewsFromCopy: Boolean by mutableStateOf(SmoothnessPlatform.loadBoolean(SeekPreviewsCopyKey) ?: false)
         private set
+
+    /**
+     * "Prepare before playing": on the opening screen, buffer some video first (Quick), and also make
+     * the first seek-bar pictures (Full, the default), for at most 5 extra seconds, so nothing waits
+     * after the video starts. Off: plays as soon as it can, like before.
+     */
+    var prepareBeforePlaying: PrepareBeforePlaying by mutableStateOf(
+        SmoothnessPlatform.loadString(PrepareBeforePlayingKey)
+            ?.let { saved -> PrepareBeforePlaying.entries.firstOrNull { it.name == saved } }
+            ?: PrepareBeforePlaying.Full,
+    )
+        private set
+
+    fun updatePrepareBeforePlaying(mode: PrepareBeforePlaying) {
+        prepareBeforePlaying = mode
+        SmoothnessPlatform.saveString(PrepareBeforePlayingKey, mode.name)
+    }
 
     fun updateSeekPreviewsFromCopy(enabled: Boolean) {
         seekPreviewsFromCopy = enabled
@@ -125,4 +143,11 @@ internal expect object SmoothnessPlatform {
 
     /** Calls [onChange] now and whenever the device state changes, on the main thread. */
     fun startObserving(onChange: (SmoothnessReason?) -> Unit)
+}
+
+/** Fork: what the opening screen gets ready before the video plays. */
+enum class PrepareBeforePlaying(val label: String, val description: String) {
+    Off("Off", "Plays as soon as it can (like before)."),
+    Quick("Quick", "Buffers some video first (10 s for 4K, 5 s otherwise), at most 5 s longer."),
+    Full("Full", "Buffers some video and makes the first seek-bar pictures, at most 5 s longer."),
 }

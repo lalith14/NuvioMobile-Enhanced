@@ -13,5 +13,7 @@ internal expect object SeekPreviewDisk {
     fun list(setId: String): List<String>
     fun listSets(): List<String>
     fun delete(setId: String)
+    /** Fork: removes one picture of a set (a 1080p-copy picture that turned out wrong). */
+    fun deleteFile(setId: String, name: String)
     fun sizeBytes(setId: String): Long
 }

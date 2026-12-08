@@ -351,7 +351,8 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
                     externalSubtitles = externalSubtitles,
                     streamType = activeStreamType,
                     modifier = videoModifier,
-                    playWhenReady = shouldPlay,
+                    // Fork: paused while the opening screen gets the video ready (at most 5 s).
+                    playWhenReady = shouldPlay && !openingHold,
                     initialPositionMs = activeInitialPositionMs.takeIf { it > 0L },
                     initialPositionRequestKey = initialPositionRequestKey,
                     resizeMode = if (partyPanelInset > 0.dp) PlayerResizeMode.Fit else resizeMode,
@@ -376,7 +377,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
                         if (!active.value || !updatePlaybackSnapshot(snapshot, playbackKey)) return@PlatformPlayerSurface
                         checkAutoSubtitleRewindWatermark(snapshot.positionMs)
                         refreshAudioTracksIfChanged()
-                        if (!snapshot.isLoading) initialLoadCompleted = true
+                        if (!snapshot.isLoading && !openingHold) initialLoadCompleted = true
                         if (snapshot.isPlaying && !snapshot.isLoading) UsenetPlayback.onFirstFrame(activeSourceUrl)
                         if (snapshot.isEnded) {
                             shouldPlay = false
@@ -986,12 +987,17 @@ private fun BoxScope.RenderPlaybackOverlays(
             exitPlayer()
         },
         openingLoadingMessage = if (playerSettingsUiState.showPlayerLoadingStatus) {
-            p2pInitialLoadingMessage ?: playerLoadingStatusMessage(
+            p2pInitialLoadingMessage ?: openingStatus?.headline ?: playerLoadingStatusMessage(
                 showStatus = true,
                 controllerReady = playerController != null,
                 snapshot = playbackSnapshot,
             )
         } else null,
+        openingDetails = if (playerSettingsUiState.showPlayerLoadingStatus && p2pInitialLoadingMessage == null) {
+            openingStatus?.details.orEmpty()
+        } else emptyList(),
+        openingPrepProgress = openingStatus?.progress,
+        onOpeningPlayNow = if (openingStatus?.canPlayNow == true) ({ playNowFromOpening() }) else null,
         openingNetworkSpeed = networkSpeedText,
         p2pInitialLoadingProgress = p2pInitialLoadingProgress,
         showP2pRebufferStats = showP2pRebufferStats,
