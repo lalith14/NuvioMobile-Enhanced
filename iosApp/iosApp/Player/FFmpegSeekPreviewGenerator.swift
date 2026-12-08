@@ -30,6 +30,10 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
     private static let swsColorspaceItu601: Int32 = 5
     private static let swsColorspaceBt2020: Int32 = 9
     private var videoDescription: String?
+    /// Fork: the Dolby Vision profile from the file (-1 when none or not said). Profile 5 has no
+    /// normal picture underneath (IPT colours that need Dolby's processing), so its pictures are made
+    /// in black and white instead of green and pink.
+    private var dolbyVisionProfile = -1
     /// Fork: "video chip" when frames come out of VideoToolbox, "software" otherwise (set on the first picture).
     private var decoderKind: String?
     private var hardwareDecoderTried = false
@@ -260,9 +264,20 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
         let transfer = parameters.pointee.color_trc
         let hdr = transfer == AVCOL_TRC_SMPTE2084 ? "HDR10/PQ (tone-mapped)"
             : transfer == AVCOL_TRC_ARIB_STD_B67 ? "HLG (tone-mapped)" : "SDR"
-        let dolbyVision = parameters.pointee.codec_tag == Self.fourCC("dvh1") || parameters.pointee.codec_tag == Self.fourCC("dvhe")
+        dolbyVisionProfile = Self.dolbyVisionProfile(of: parameters)
+        let dolbyVision = dolbyVisionProfile >= 0 ||
+            parameters.pointee.codec_tag == Self.fourCC("dvh1") || parameters.pointee.codec_tag == Self.fourCC("dvhe")
+        let dolbyNote: String
+        if dolbyVisionProfile == 5 {
+            dolbyNote = ", Dolby Vision profile 5 (black-and-white pictures: its colours need Dolby's processing)"
+        } else if dolbyVision {
+            dolbyNote = ", Dolby Vision" + (dolbyVisionProfile >= 0 ? " profile \(dolbyVisionProfile)" : "") +
+                " (colours may be a little off)"
+        } else {
+            dolbyNote = ""
+        }
         videoDescription = "\(parameters.pointee.width)x\(parameters.pointee.height) \(codecName), \(hdr)" +
-            (dolbyVision ? ", Dolby Vision (colours may be a little off)" : "") +
+            dolbyNote +
             ", colour space \(parameters.pointee.color_space.rawValue)"
         return true
     }
@@ -489,6 +504,20 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
         let scale = min(1.0, Double(maxWidth) / displayWidth)
         let targetWidth = max(2, Int32((displayWidth * scale).rounded()) & ~1)
         let targetHeight = max(2, Int32((Double(sourceHeight) * scale).rounded()) & ~1)
+        // Fork: no Dolby configuration in the file, but the frames carry Dolby data and there's no
+        // HDR10/HLG picture underneath: that's profile 5 too.
+        if dolbyVisionProfile < 0,
+           frame.pointee.color_trc != AVCOL_TRC_SMPTE2084,
+           frame.pointee.color_trc != AVCOL_TRC_ARIB_STD_B67,
+           av_frame_get_side_data(frame, AV_FRAME_DATA_DOVI_RPU_BUFFER) != nil ||
+           av_frame_get_side_data(frame, AV_FRAME_DATA_DOVI_METADATA) != nil {
+            dolbyVisionProfile = 5
+            videoDescription = (videoDescription ?? "") +
+                ", Dolby Vision found in the frames with no normal picture underneath (black-and-white pictures)"
+        }
+        if dolbyVisionProfile == 5 {
+            return greyJpegData(from: frame, width: targetWidth, height: targetHeight)
+        }
 
         guard let scaler = sws_getContext(
             sourceWidth,
@@ -555,6 +584,74 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
     }
 
     // MARK: HDR to normal (fork)
+
+    /// Fork: the Dolby Vision profile in the file's Dolby configuration (its third byte), or -1.
+    private static func dolbyVisionProfile(of parameters: UnsafeMutablePointer<AVCodecParameters>) -> Int {
+        let count = Int(parameters.pointee.nb_coded_side_data)
+        guard count > 0, let entries = parameters.pointee.coded_side_data else { return -1 }
+        for index in 0..<count {
+            let entry = entries[index]
+            if entry.type == AV_PKT_DATA_DOVI_CONF, entry.size >= 3, let data = entry.data {
+                return Int(data[2])
+            }
+        }
+        return -1
+    }
+
+    /// Fork: a black-and-white picture from the brightness channel (Dolby Vision profile 5), with the
+    /// same HDR-to-normal brightness as colour pictures.
+    private func greyJpegData(from frame: UnsafeMutablePointer<AVFrame>, width: Int32, height: Int32) -> Data? {
+        guard let scaler = sws_getContext(
+            frame.pointee.width,
+            frame.pointee.height,
+            AVPixelFormat(rawValue: frame.pointee.format),
+            width,
+            height,
+            AV_PIX_FMT_GRAY8,
+            Self.swsBilinear,
+            nil,
+            nil,
+            nil
+        ) else {
+            lastErrorMessage = "unsupported pixel format \(frame.pointee.format)"
+            return nil
+        }
+        defer { sws_freeContext(scaler) }
+        if let coefficients = sws_getCoefficients(Self.swsColorspaceBt2020) {
+            _ = sws_setColorspaceDetails(scaler, coefficients, 1, coefficients, 1, 0, 1 << 16, 1 << 16)
+        }
+        guard let output = av_frame_alloc() else { return nil }
+        var outputPointer: UnsafeMutablePointer<AVFrame>? = output
+        defer { av_frame_free(&outputPointer) }
+        output.pointee.width = width
+        output.pointee.height = height
+        output.pointee.format = AV_PIX_FMT_GRAY8.rawValue
+        guard av_frame_get_buffer(output, 0) >= 0 else { return nil }
+        let scaleResult = sws_scale_frame(scaler, output, frame)
+        guard scaleResult >= 0, let pixels = output.pointee.data.0 else {
+            lastErrorMessage = "scaling failed: \(Self.describe(scaleResult))"
+            return nil
+        }
+        let stride = Int(output.pointee.linesize.0)
+        Self.pqTable.withUnsafeBufferPointer { lookup in
+            for row in 0..<Int(height) {
+                let line = pixels + row * stride
+                for column in 0..<Int(width) {
+                    line[column] = lookup[Int(line[column])]
+                }
+            }
+        }
+        guard let bitmapContext = CGContext(
+            data: pixels,
+            width: Int(width),
+            height: Int(height),
+            bitsPerComponent: 8,
+            bytesPerRow: stride,
+            space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ), let image = bitmapContext.makeImage() else { return nil }
+        return UIImage(cgImage: image).jpegData(compressionQuality: 0.82)
+    }
 
     private static func fourCC(_ code: String) -> UInt32 {
         var value: UInt32 = 0
