@@ -31,7 +31,10 @@ import kotlin.time.TimeSource
 internal fun PlayerScreenRuntime.finishTimelineScrub(positionMs: Long) {
     lastManualSkipSeekPositions = playbackSnapshot.positionMs to positionMs
     isScrubbingTimeline = false
-    scrubbingPositionMs = positionMs.takeIf { playbackSnapshot.isLoading }
+    // Fork: keep showing where you let go until the video reports that spot. Before, the time and
+    // the closing preview jumped back to the old spot for a moment, as if it loaded twice.
+    scrubbingPositionMs = positionMs
+    scrubReleaseMark = TimeSource.Monotonic.markNow()
 }
 
 internal fun PlayerScreenRuntime.updatePlaybackSnapshot(
@@ -48,9 +51,12 @@ internal fun PlayerScreenRuntime.updatePlaybackSnapshot(
     playbackSnapshotKey = playbackKey
     playbackSnapshotMark = TimeSource.Monotonic.markNow()
     val targetPositionMs = scrubbingPositionMs ?: return true
+    val sinceReleaseMs = scrubReleaseMark?.elapsedNow()?.inWholeMilliseconds ?: Long.MAX_VALUE
     if (!isScrubbingTimeline && (
-            !snapshot.isLoading || snapshot.isEnded ||
-                abs(snapshot.positionMs - targetPositionMs) <= 1_000L
+            snapshot.isEnded ||
+                abs(snapshot.positionMs - targetPositionMs) <= 1_000L ||
+                (!snapshot.isLoading && sinceReleaseMs >= 3_000L) ||
+                sinceReleaseMs >= 10_000L
             )
     ) {
         scrubbingPositionMs = null

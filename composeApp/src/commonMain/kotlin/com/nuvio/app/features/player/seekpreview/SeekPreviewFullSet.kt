@@ -77,6 +77,10 @@ private const val IdleHangUpMs = 20_000L
 
 /** Fork: the video plays smoothly this long before the picture-makers start (heavy files stuttered at start). */
 private const val SettleBeforeStartMs = 10_000L
+
+/** Fork: the settle wait for 1080p or smaller (they don't struggle at the start like 4K/HDR). */
+private const val LightSettleBeforeStartMs = 3_000L
+private const val SettleText = "letting the video settle first"
 private const val Tag = "Player/SeekPreview/Full"
 
 /** Fork: requests counted for opening a picture-maker (header and index reads). */
@@ -109,6 +113,8 @@ internal class SeekPreviewFullSet(
     private val scope: CoroutineScope,
     private val isScrubbing: () -> Boolean,
     private val isBuffering: () -> Boolean,
+    /** Fork: the playing video's height from the player (0 until known). */
+    private val videoHeight: () -> Int = { 0 },
 ) {
     private val local = url.startsWith("file:") || url.startsWith("/")
     private val urlKey = url.substringBefore('?').substringBefore('#')
@@ -162,6 +168,8 @@ internal class SeekPreviewFullSet(
     private var rateLimitHits = 0
     private var budgetHoldLogged = false
     private var settled = false
+    @Volatile
+    private var warmUpDone = false
 
     @Volatile
     var appActive = true
@@ -283,7 +291,14 @@ internal class SeekPreviewFullSet(
         var idleSince: TimeSource.Monotonic.ValueTimeMark? = null
         try {
             while (scope.isActive && !closed) {
-                val reason = pauseReason()
+                var reason = pauseReason()
+                // Fork: while the video settles, picture-maker 1 makes one picture, so the connection
+                // and the file's index are ready and pictures come at once when they start.
+                if (reason == SettleText && number == 1 && !warmUpDone) {
+                    warmUpDone = true
+                    InAppLogger.info(Tag, "warming up: one picture while the video settles")
+                    reason = null
+                }
                 if (reason != null) {
                     if (reason != lastPause) {
                         lastPause = reason
@@ -524,12 +539,17 @@ internal class SeekPreviewFullSet(
             return null
         }
         val since = smoothSince ?: TimeSource.Monotonic.markNow().also { smoothSince = it }
-        if (since.elapsedNow().inWholeMilliseconds >= SettleBeforeStartMs) {
+        val height = videoHeight()
+        val settleMs = if (height in 1..1200) LightSettleBeforeStartMs else SettleBeforeStartMs
+        if (since.elapsedNow().inWholeMilliseconds >= settleMs) {
             settled = true
-            InAppLogger.info(Tag, "video played smoothly for ${SettleBeforeStartMs / 1000} s: starting the picture-makers")
+            InAppLogger.info(
+                Tag,
+                "video played smoothly for ${settleMs / 1000} s (${if (height > 0) "${height}p" else "size not known"}): starting the picture-makers",
+            )
             return null
         }
-        return "letting the video settle first"
+        return SettleText
     }
 
     /** Reasons the picture-makers stay off for a while (not just a moment of buffering). */

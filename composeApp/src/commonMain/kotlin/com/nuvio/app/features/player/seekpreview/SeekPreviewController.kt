@@ -105,6 +105,10 @@ internal class SeekPreviewController(
     @Volatile
     var playbackBuffering = false
 
+    /** Fork: the playing video's height (0 until known), so light videos start their pictures sooner. */
+    @Volatile
+    var playbackVideoHeight = 0
+
     /** Fork: the whole movie's pictures, made in the background (iPhone). */
     private val fullSet: SeekPreviewFullSet? = if (SeekPreviewDisk.supported) {
         SeekPreviewFullSet(
@@ -114,6 +118,7 @@ internal class SeekPreviewController(
             scope = scope,
             isScrubbing = { scrubbing },
             isBuffering = { playbackBuffering },
+            videoHeight = { playbackVideoHeight },
         )
     } else {
         null

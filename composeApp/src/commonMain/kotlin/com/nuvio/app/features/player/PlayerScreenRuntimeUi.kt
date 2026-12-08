@@ -570,6 +570,10 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
     LaunchedEffect(seekPreview, playbackSnapshot.isLoading) {
         seekPreview?.playbackBuffering = playbackSnapshot.isLoading
     }
+    // Fork: light videos (1080p or smaller) start their seek-bar pictures sooner.
+    LaunchedEffect(seekPreview, playbackSnapshot.videoHeight) {
+        seekPreview?.playbackVideoHeight = playbackSnapshot.videoHeight
+    }
     val userRatingTarget = currentUserRatingTarget()
     val canRate = rememberCanRate(userRatingTarget)
     val userRating = rememberUserRating(userRatingTarget.takeIf { canRate })
