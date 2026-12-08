@@ -69,7 +69,12 @@ internal fun SeekLanding.doneReason(
 }
 
 @Composable
-internal fun SeekPreviewLandingCover(landing: SeekLanding?, modifier: Modifier = Modifier) {
+internal fun SeekPreviewLandingCover(
+    landing: SeekLanding?,
+    modifier: Modifier = Modifier,
+    /** Fork: the player's own picture size setting, so the cover matches the video (no zoom out/in). */
+    resizeMode: com.nuvio.app.features.player.PlayerResizeMode = com.nuvio.app.features.player.PlayerResizeMode.Fit,
+) {
     // Keep the last picture while fading out, so it doesn't vanish before the fade ends.
     var lastBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     if (landing != null) lastBitmap = landing.bitmap
@@ -81,7 +86,14 @@ internal fun SeekPreviewLandingCover(landing: SeekLanding?, modifier: Modifier =
     ) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             lastBitmap?.let { bitmap ->
-                Image(bitmap, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                // Fit: whole picture; Fill: stretched to the screen; Zoom: enlarged until the bars are
+                // gone. Same as the video, so taking the cover off doesn't zoom in or out.
+                val scale = when (resizeMode) {
+                    com.nuvio.app.features.player.PlayerResizeMode.Fit -> ContentScale.Fit
+                    com.nuvio.app.features.player.PlayerResizeMode.Fill -> ContentScale.FillBounds
+                    com.nuvio.app.features.player.PlayerResizeMode.Zoom -> ContentScale.Crop
+                }
+                Image(bitmap, null, contentScale = scale, modifier = Modifier.fillMaxSize())
             }
             // No loading circle of its own: the play button already shows one while the video loads
             // (two circles looked like it was loading twice).
@@ -91,6 +103,9 @@ internal fun SeekPreviewLandingCover(landing: SeekLanding?, modifier: Modifier =
 
 /** Fork: letting go lands straight on the picture you saw when it's at most this far from your finger. */
 private const val LandOnPictureWithinMs = 10_000L
+
+/** Fork: ...and only when its own frame is at most this far from the finger (it was once 7 s early). */
+private const val LandOnFrameWithinMs = 3_000L
 
 /**
  * Fork: where to land after letting go: the full picture (key frame) behind the picture you saw, so
@@ -103,5 +118,6 @@ internal fun SeekLanding.keyframeTargetMs(controller: SeekPreviewController, cur
     if (kotlin.math.abs(pictureMs - targetMs) > LandOnPictureWithinMs) return null
     val second = (pictureMs / 1000L).toInt()
     val frameMs = controller.frameMsOf(second) ?: return null
+    if (kotlin.math.abs(frameMs - targetMs) > LandOnFrameWithinMs) return null
     return if (frameMs >= currentMs) (frameMs - 1L).coerceAtLeast(0L) else frameMs + 1L
 }

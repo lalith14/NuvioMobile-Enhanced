@@ -634,7 +634,11 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
         }
         if (seekLanding === landing) seekLanding = null
     }
-    com.nuvio.app.features.player.seekpreview.SeekPreviewLandingCover(seekLanding, Modifier.fillMaxSize())
+    com.nuvio.app.features.player.seekpreview.SeekPreviewLandingCover(
+        seekLanding,
+        Modifier.fillMaxSize(),
+        resizeMode = resizeMode,
+    )
     AnimatedVisibility(
         visible = (controlsVisible || folded || showParentalGuide) && !playerControlsLocked && !isInPip &&
             !(folded && isPanelOpen),
