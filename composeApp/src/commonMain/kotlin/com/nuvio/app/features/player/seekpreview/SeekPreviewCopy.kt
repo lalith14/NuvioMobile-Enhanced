@@ -9,6 +9,7 @@ import com.nuvio.app.features.streams.SmartStreamQuality
 import com.nuvio.app.features.streams.StreamItem
 import org.jetbrains.compose.resources.ExperimentalResourceApi
 import org.jetbrains.compose.resources.decodeToImageBitmap
+import kotlinx.coroutines.ensureActive
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -71,6 +72,8 @@ internal object SeekPreviewCopies {
             .sortedBy { it.first }
             .map { it.second }
             .distinctBy { it.url.substringBefore('?') }
+            // The same file offered twice (same quality and size) is only tried once.
+            .distinctBy { it.label }
             .take(MaxCopiesTried)
             .toList()
     }
@@ -89,6 +92,7 @@ internal object SeekPreviewCopies {
         widthPx: Int,
     ): Pair<SeekPreviewCopyCandidate, SeekPreviewFrameSource>? {
         for ((index, candidate) in candidates.withIndex()) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             val tag = "copy ${index + 1}/${candidates.size} (${candidate.label})"
             val source = runCatching { open(candidate) }.getOrNull()
             if (source == null) {

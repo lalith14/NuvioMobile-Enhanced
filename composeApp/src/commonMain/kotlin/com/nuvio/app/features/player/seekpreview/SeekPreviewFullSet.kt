@@ -79,7 +79,7 @@ private const val IdleHangUpMs = 20_000L
 private const val SettleBeforeStartMs = 10_000L
 
 /** Fork: the settle wait for 1080p or smaller (they don't struggle at the start like 4K/HDR). */
-private const val LightSettleBeforeStartMs = 3_000L
+private const val LightSettleBeforeStartMs = 0L
 private const val SettleText = "letting the video settle first"
 private const val Tag = "Player/SeekPreview/Full"
 
@@ -160,6 +160,7 @@ internal class SeekPreviewFullSet(
     @Volatile
     private var pictureHeaders = headers
     private var copySearchStarted = false
+    private var copyJob: Job? = null
 
     @Volatile
     private var backoffUntilMs = 0L
@@ -216,6 +217,8 @@ internal class SeekPreviewFullSet(
 
     fun stop() {
         closed = true
+        // Fork: the 1080p-copy search stops with the player (it used to carry on after leaving).
+        copyJob?.cancel()
         job?.cancel()
         job = null
     }
@@ -545,7 +548,8 @@ internal class SeekPreviewFullSet(
             settled = true
             InAppLogger.info(
                 Tag,
-                "video played smoothly for ${settleMs / 1000} s (${if (height > 0) "${height}p" else "size not known"}): starting the picture-makers",
+                if (settleMs == 0L) "${height}p video: starting the picture-makers at once (no settle wait needed)"
+                else "video played smoothly for ${settleMs / 1000} s (${if (height > 0) "${height}p" else "size not known"}): starting the picture-makers",
             )
             return null
         }
@@ -624,7 +628,7 @@ internal class SeekPreviewFullSet(
             return
         }
         copySearchStarted = true
-        scope.launch(workDispatcher) {
+        copyJob = scope.launch(workDispatcher) {
             val checks = waitForCheckPictures() ?: return@launch
             InAppLogger.info(Tag, "4K film: looking for a cached 1080p copy (checking at ${checks.joinToString { "${it}s" }})")
             val streams = runCatching { finder() }.getOrElse {

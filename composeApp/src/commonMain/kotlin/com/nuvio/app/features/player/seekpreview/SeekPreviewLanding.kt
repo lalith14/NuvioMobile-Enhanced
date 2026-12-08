@@ -57,7 +57,10 @@ internal fun SeekLanding.doneReason(
     val ahead = positionMs - targetMs
     return when {
         elapsedMs >= 8_000L -> "gave up waiting"
-        isPlaying && !isLoading && ahead in 250L..5_000L -> "video is playing from there"
+        // As soon as the stream has loaded the new spot, the video's own picture is there: don't keep
+        // covering it while the sound already plays.
+        sawLoading && !isLoading && abs(ahead) <= 5_000L -> "stream loaded the new spot"
+        isPlaying && !isLoading && ahead in 100L..5_000L -> "video is playing from there"
         !isPlaying && !isLoading && sawLoading && abs(ahead) <= 2_000L -> "video loaded there (paused)"
         !isPlaying && !isLoading && elapsedMs >= 1_500L && abs(ahead) <= 2_000L -> "video is there (paused)"
         else -> null
