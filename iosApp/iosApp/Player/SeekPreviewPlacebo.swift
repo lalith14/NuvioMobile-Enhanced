@@ -267,13 +267,15 @@ final class SeekPreviewPlacebo {
             totalMs: totalMs,
             timings: timings,
             details: {
-                "\(Self.layoutName(layout)) \(source.width)x\(source.height) -> \(width)x\(height), " +
-                    "\(Self.describeTags(input: input))" +
-                    (masteringNits > 0 ? ", mastered at \(Int(masteringNits)) nits" : "") +
-                    (input.maxCll > 0 ? ", MaxCLL \(Int(input.maxCll))" : "") +
-                    dolbyNote +
-                    (rpuSize > 0 ? ", Dolby scene brightness used" : "") +
-                    ", colourfulness \(Self.colourfulness(output))% (0% = black and white)"
+                var parts: [String] = []
+                parts.append("\(Self.layoutName(layout)) \(source.width)x\(source.height) -> \(width)x\(height)")
+                parts.append(Self.describeTags(input: input))
+                if masteringNits > 0 { parts.append("mastered at \(Int(masteringNits)) nits") }
+                if input.maxCll > 0 { parts.append("MaxCLL \(Int(input.maxCll))") }
+                if !dolbyNote.isEmpty { parts.append(String(dolbyNote.dropFirst(2))) }
+                if rpuSize > 0 { parts.append("Dolby scene brightness used") }
+                parts.append("colourfulness \(Self.colourfulness(output))% (0% = black and white)")
+                return parts.joined(separator: ", ")
             }
         )
         return jpeg
@@ -373,9 +375,10 @@ final class SeekPreviewPlacebo {
         if started {
             var engine = [CChar](repeating: 0, count: 256)
             engine.withUnsafeMutableBufferPointer { buffer in nuvio_placebo_describe(buffer.baseAddress, 256) }
+            let which = starts == 1 ? "first time" : "again, start \(starts)"
             InAppLogBridge.shared.info(
                 tag: Self.tag,
-                message: "colour engine started (\(starts == 1 ? "first time" : "again, start \(starts)") in " +
+                message: "colour engine started (\(which)) in " +
                     "\(Int(timings.setupMs)) ms: \(String(cString: engine)); first picture \(Int(totalMs)) ms (\(steps)), " +
                     "first draws are slower while colour programs are built"
             )
