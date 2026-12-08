@@ -214,7 +214,7 @@ internal fun PlayerScreenRuntime.BindOpeningPrepEffects() {
         val wantPictures = mode == PrepareBeforePlaying.Full
         InAppLogger.info(
             Tag,
-            "preparing: buffer ${seconds(bufferTarget)} of video${if (wantPictures) " and the first seek-bar pictures" else ""}, " +
+            "preparing: buffer ${seconds(bufferTarget)} of video${if (wantPictures) " (seek-bar pictures are made meanwhile but never waited for)" else ""}, " +
                 "at most ${seconds(MaxPrepareMs)} (${sizeNote() ?: "size not known"})",
         )
         var reason = "ready"
@@ -234,8 +234,10 @@ internal fun PlayerScreenRuntime.BindOpeningPrepEffects() {
             } else null
             val picturesPerS = pictures?.let { pictureRate.add(it.ready.toLong()) }
             val bufferDone = ahead >= bufferTarget
-            val picturesDone = !wantPictures || pictures == null || pictures.blocked != null ||
-                pictures.ready >= pictures.wanted
+            // Fork: the video is never held back for seek-bar pictures any more (the whole bar can't be
+            // made in a few seconds, so waiting for a handful near the start looked busy but didn't help
+            // scrubbing). Only the video is buffered; the picture-makers still work at full speed meanwhile.
+            val picturesDone = true
             if (bufferDone && bufferDoneMark == null) bufferDoneMark = TimeSource.Monotonic.markNow()
             val waitedForPicturesMs = bufferDoneMark?.elapsedNow()?.inWholeMilliseconds ?: 0L
             when {
@@ -272,19 +274,21 @@ internal fun PlayerScreenRuntime.BindOpeningPrepEffects() {
             }
             val videoPart = "Video ${seconds(minOf(ahead, bufferTarget))} of ${seconds(bufferTarget)}" + if (bufferDone) " ✓" else ""
             val picturesPart = if (!wantPictures) null else when {
-                pictures == null -> "seek bar starting"
+                pictures == null -> "seek bar loads while you watch"
                 pictures.blocked != null -> "seek bar not now (${pictures.blocked})"
-                else -> "seek bar ${pictures.ready} of ${pictures.wanted}" + if (pictures.ready >= pictures.wanted) " ✓" else ""
+                pictures.wholeBar -> "seek bar ready ✓"
+                pictures.total > 0 -> "seek bar: ${pictures.total} saved, the rest loads while you watch"
+                else -> "seek bar loads while you watch"
             }
             if (wantPictures) {
-                lastPictures = pictures?.let { "${it.ready}/${it.wanted}" + (it.blocked?.let { b -> " ($b)" } ?: "") }
+                lastPictures = pictures?.let {
+                    "${it.total} saved" + (if (it.wholeBar) " (whole bar)" else "") + (it.blocked?.let { b -> " ($b)" } ?: "")
+                }
             }
             details += listOfNotNull(videoPart, picturesPart).joinToString(" · ")
             speedLine()?.let { details += it }
             val bufferPart = (minOf(ahead, bufferTarget).toFloat() / bufferTarget.coerceAtLeast(1L))
-            val picturePart = if (wantPictures && pictures != null && pictures.blocked == null && pictures.wanted > 0) {
-                pictures.ready.toFloat() / pictures.wanted
-            } else bufferPart
+            val picturePart = bufferPart
             val timePart = elapsed.toFloat() / MaxPrepareMs
             openingStatus = OpeningStatus(
                 headline = "Getting ready so it won't stop after it starts",

@@ -186,6 +186,7 @@ private fun SeekPreviewStrip(
                         val frame = controller.frame
                         if (frame != null) {
                             Image(frame.bitmap, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            FarPictureDot(controller, frame)
                         } else {
                             CircularProgressIndicator(color = Color.White.copy(alpha = 0.8f), strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                         }
@@ -276,6 +277,7 @@ private fun SeekPreviewBubble(controller: SeekPreviewController, positionMs: Lon
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
+                FarPictureDot(controller, frame)
             } else {
                 CircularProgressIndicator(
                     color = Color.White.copy(alpha = 0.8f),
@@ -296,6 +298,29 @@ private fun SeekPreviewBubble(controller: SeekPreviewController, positionMs: Lon
             modifier = Modifier
                 .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
                 .padding(horizontal = 10.dp, vertical = 3.dp),
+        )
+    }
+}
+
+/** Fork: how far the shown picture may be from the finger before a small loading dot says it's a stand-in. */
+private const val StandInAfterMs = 20_000L
+
+/**
+ * Fork: a small spinning dot in the corner while the picture shown is the closest one made so far,
+ * more than 20 s from the finger; it goes away as soon as the right picture arrives.
+ */
+@Composable
+private fun FarPictureDot(controller: SeekPreviewController, frame: SeekPreviewFrame) {
+    val wanted = controller.wantedMs
+    if (wanted < 0L || kotlin.math.abs(frame.positionMs - wanted) <= StandInAfterMs) return
+    Box(Modifier.fillMaxSize().padding(6.dp), contentAlignment = Alignment.TopEnd) {
+        CircularProgressIndicator(
+            color = Color.White.copy(alpha = 0.85f),
+            strokeWidth = 1.5.dp,
+            modifier = Modifier
+                .size(14.dp)
+                .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(7.dp))
+                .padding(2.dp),
         )
     }
 }

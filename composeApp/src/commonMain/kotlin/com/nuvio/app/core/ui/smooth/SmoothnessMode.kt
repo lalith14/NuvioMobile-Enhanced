@@ -16,7 +16,8 @@ object SmoothnessMode {
     private const val UserEnabledKey = "fork_smoothness_mode_enabled"
     private const val AutomaticKey = "fork_smoothness_mode_automatic"
     private const val SeekPreviewsMobileKey = "fork_seek_previews_mobile_v1"
-    private const val SeekPreviewsCopyKey = "fork_seek_previews_copy_v1"
+    // Fork: v2 = on by default (light copies only, never back to 4K); the v1 choice (off by default) is ignored.
+    private const val SeekPreviewsCopyKey = "fork_seek_previews_copy_v2"
     private const val MobileEssentialsKey = "fork_save_mobile_data_v2"
     private const val SeekPreviewDebugKey = "fork_seek_preview_debug_v1"
     private const val PrepareBeforePlayingKey = "fork_prepare_before_playing_v1"
@@ -59,10 +60,10 @@ object SmoothnessMode {
     }
 
     /**
-     * "Seek-bar pictures from a 1080p copy" (off by default until the matching is reliable): for 4K films, a cached 1080p version of
-     * the same cut in the sources makes the pictures (faster, cooler phone).
+     * "Seek-bar pictures from a light copy" (on by default): for 4K films, a cached 1080p/720p version of the
+     * same cut in the sources (0.3-2.5 GB per hour) makes the pictures (faster, cooler phone); never back to 4K.
      */
-    var seekPreviewsFromCopy: Boolean by mutableStateOf(SmoothnessPlatform.loadBoolean(SeekPreviewsCopyKey) ?: false)
+    var seekPreviewsFromCopy: Boolean by mutableStateOf(SmoothnessPlatform.loadBoolean(SeekPreviewsCopyKey) ?: true)
         private set
 
     /**

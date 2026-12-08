@@ -1544,8 +1544,10 @@ private final class SeekPreviewAbortFlag {
 final class SeekPreviewLinkResolver {
     static let shared = SeekPreviewLinkResolver()
     private static let lifetime: TimeInterval = 30 * 60
+    /// Fork: a failed check is asked again after this long (Comet can be slow at first, then fast).
+    private static let failedLifetime: TimeInterval = 30
     private let lock = NSLock()
-    private var cache: [String: (direct: String?, at: Date)] = [:]
+    private var cache: [String: (direct: String?, at: Date, failed: Bool)] = [:]
 
     /// The direct address [original] forwards to, or nil when it doesn't forward (or the check failed).
     func directURL(for original: String, headers: [String: String]) -> String? {
@@ -1556,7 +1558,8 @@ final class SeekPreviewLinkResolver {
         // One check at a time: the other picture-makers wait here and reuse the answer.
         lock.lock()
         defer { lock.unlock() }
-        if let hit = cache[original], Date().timeIntervalSince(hit.at) < Self.lifetime {
+        if let hit = cache[original],
+           Date().timeIntervalSince(hit.at) < (hit.failed ? Self.failedLifetime : Self.lifetime) {
             return hit.direct
         }
         let started = Date()
@@ -1567,7 +1570,7 @@ final class SeekPreviewLinkResolver {
         if let finalURL, finalURL.absoluteString != original, finalURL.host != nil {
             direct = finalURL.absoluteString
         }
-        cache[original] = (direct, Date())
+        cache[original] = (direct, Date(), finalURL == nil)
         if let direct, let to = URL(string: direct)?.host {
             InAppLogBridge.shared.info(
                 tag: "Player/SeekPreview/Link",
@@ -1581,7 +1584,7 @@ final class SeekPreviewLinkResolver {
         } else {
             InAppLogBridge.shared.warn(
                 tag: "Player/SeekPreview/Link",
-                message: "link check failed after \(took) ms (\(status)); using the normal link"
+                message: "link check failed after \(took) ms (\(status)); using the normal link for now, asking again in \(Int(Self.failedLifetime)) s"
             )
         }
         return direct
@@ -1594,7 +1597,8 @@ final class SeekPreviewLinkResolver {
     }
 
     private static func lookUp(_ url: URL, headers: [String: String]) -> (URL?, String) {
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+        // Fork: 20 s (was 8): Comet takes longer than 8 s the first time it looks a file up.
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.httpMethod = "GET"
         for (name, value) in headers {
             request.setValue(value, forHTTPHeaderField: name)
@@ -1604,7 +1608,7 @@ final class SeekPreviewLinkResolver {
         let session = URLSession(configuration: .ephemeral, delegate: catcher, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         session.dataTask(with: request).resume()
-        guard catcher.done.wait(timeout: .now() + 9) == .success else { return (nil, "timed out") }
+        guard catcher.done.wait(timeout: .now() + 21) == .success else { return (nil, "timed out") }
         guard let response = catcher.response as? HTTPURLResponse else {
             return (nil, catcher.errorText ?? "no answer")
         }

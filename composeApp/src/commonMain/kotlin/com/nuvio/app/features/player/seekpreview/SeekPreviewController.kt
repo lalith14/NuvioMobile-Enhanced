@@ -221,6 +221,10 @@ internal class SeekPreviewController(
     var frame by mutableStateOf<SeekPreviewFrame?>(null)
         private set
 
+    /** Fork: where the finger is (ms) while dragging; the preview shows a small loading dot when [frame] is far from it. */
+    var wantedMs by mutableStateOf(-1L)
+        private set
+
     var isUnavailable by mutableStateOf(false)
         private set
 
@@ -239,6 +243,7 @@ internal class SeekPreviewController(
         warmJob?.cancel()
         releaseJob?.cancel()
         val bucket = bucketFor(positionMs.coerceIn(0L, durationMs), durationMs)
+        wantedMs = bucket
         if (!dragLogged) {
             dragLogged = true
             InAppLogger.debug(LogTag, "drag started at ${bucket / 1000}s; ${fullSet?.count ?: 0} saved pictures so far")

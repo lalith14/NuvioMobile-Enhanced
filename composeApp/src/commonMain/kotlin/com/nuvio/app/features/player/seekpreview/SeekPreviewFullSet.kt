@@ -37,9 +37,23 @@ internal const val FullSetWidthPx = 768
 
 private const val Workers = 6
 
-/** Fork: picture-makers for 4K / HDR files (each picture is far heavier), and before the size is known. */
-private const val HeavyVideoWorkers = 3
-private const val UnknownVideoWorkers = 4
+/** Fork: picture-makers for 4K / HDR files (each picture is far heavier: 2 while dragging or opening, 1 while watching), and before the size is known. */
+private const val HeavyVideoWorkers = 2
+private const val UnknownVideoWorkers = 3
+
+/** Fork: picture-makers while pictures come from a light copy (each picture is light). */
+private const val CopyWorkers = 3
+
+/**
+ * Fork: while you're just watching (not dragging, not opening), at most one new picture every this
+ * long: 4K about 30 a minute, a light copy about 60 a minute (cooler phone, less battery).
+ */
+private const val WatchingHeavyGapMs = 2_000L
+private const val WatchingCopyGapMs = 1_000L
+
+/** Fork: a picture-maker that failed 6 times in a row waits this long (doubling) and tries again, 4 rounds. */
+private const val WorkerRetryWaitMs = 15_000L
+private const val WorkerRetryRounds = 4
 
 /** Fork: once there's a picture every minute across the whole bar, fill the rest gently (1 for 4K/HDR). */
 private const val CoveredWorkers = 2
@@ -198,6 +212,24 @@ internal class SeekPreviewFullSet(
     /** Fork: the copy's scenes are this much later (+) or earlier (-) than the playing file's. */
     @Volatile
     private var pictureShiftMs = 0L
+    /** Fork: the copy's speed (1, or ~0.959 for a 25 fps copy): playing-file time x scale + shift = copy time. */
+    @Volatile
+    private var pictureScale = 1.0
+    @Volatile
+    private var copySearching = false
+    /** Fork: once a copy stopped matching and no other copy matched: no new pictures (never back to 4K). */
+    @Volatile
+    private var noNewPictures = false
+    private val triedCopies = HashSet<String>()
+    /** Fork: copy pictures made since the last re-check that passed (the ones removed if the copy drifted). */
+    private val copyUnverified = HashSet<Int>()
+    @Volatile
+    private var lastPictureStartMs = 0L
+    /** Fork: which way the finger last moved (+1 forward, -1 back, 0 not known). */
+    @Volatile
+    private var fingerDirection = 0
+    private var lastFingerS = -1
+    private val onCopy: Boolean get() = pictureUrl != url
     private var copyLabel: String? = null
     private val fromCopy = HashSet<Int>()
     private var copyPicturesSinceCheck = 0
@@ -337,6 +369,11 @@ internal class SeekPreviewFullSet(
 
     /** Where the finger is on the bar while dragging: that part jumps the queue. */
     fun focusFinger(positionMs: Long) {
+        val fingerS = (positionMs / 1000L).toInt()
+        if (lastFingerS >= 0 && abs(fingerS - lastFingerS) >= FullSetStepS) {
+            fingerDirection = if (fingerS > lastFingerS) 1 else -1
+        }
+        lastFingerS = fingerS
         if (lastFingerRefocus.elapsedNow().inWholeMilliseconds < FingerRefocusEveryMs) return
         if (refocus(positionMs, FingerRefocusAfterS, "finger")) lastFingerRefocus = TimeSource.Monotonic.markNow()
     }
@@ -398,6 +435,7 @@ internal class SeekPreviewFullSet(
         var source: SeekPreviewFrameSource? = synchronized(prewarmedLock) { prewarmed.removeFirstOrNull() }
         var openedUrl: String? = if (source != null) url else null
         var failures = 0
+        var retryRounds = 0
         var idleSince: TimeSource.Monotonic.ValueTimeMark? = null
         try {
             while (scope.isActive && !closed) {
@@ -445,6 +483,21 @@ internal class SeekPreviewFullSet(
                 if (number > limit) {
                     delay(PausePollMs)
                     continue
+                }
+                // Fork: while you're just watching, a gentle pace (cooler phone); dragging and the
+                // opening screen go at full speed.
+                val gapMs = when {
+                    isScrubbing() || SeekPreviewOpening.preparing -> 0L
+                    onCopy -> WatchingCopyGapMs
+                    heavyVideo == true -> WatchingHeavyGapMs
+                    else -> 0L
+                }
+                if (gapMs > 0L) {
+                    val waitMs = lastPictureStartMs + gapMs - nowMs()
+                    if (waitMs > 0L) {
+                        delay(minOf(waitMs, PausePollMs))
+                        continue
+                    }
                 }
                 // Fork: with only 1-2 picture-makers (warm or hot phone), dragging comes first: the
                 // whole-bar pass waits, so the part under your finger gets pictures straight away.
@@ -509,6 +562,8 @@ internal class SeekPreviewFullSet(
                 }
                 idleSince = null
                 caughtUpLogged = false
+                lastPictureStartMs = nowMs()
+                val draggingNow = isScrubbing()
                 val mark = TimeSource.Monotonic.markNow()
                 val result = try {
                     withContext(workDispatcher) {
@@ -528,7 +583,7 @@ internal class SeekPreviewFullSet(
                         }
                             ?: throw IllegalStateException("no frame source for this stream")
                         val fromCopyNow = wantedUrl != url
-                        val askMs = second * 1000L + if (fromCopyNow) pictureShiftMs else 0L
+                        val askMs = if (fromCopyNow) (second * 1000L * pictureScale).toLong() + pictureShiftMs else second * 1000L
                         // Fork: a stuck picture (once 20 s and 7 MB) is given up after 6 s and tried later.
                         val limitMs = if (fresh) FirstPictureTimeoutMs else PictureTimeoutMs
                         val stall = Stall()
@@ -597,8 +652,25 @@ internal class SeekPreviewFullSet(
                             (source?.lastTimings()?.let { " [$it]" } ?: ""),
                     )
                     if (failures >= WorkerGiveUpAfterFailures) {
-                        InAppLogger.warn(Tag, "worker $number stopped after $failures failures in a row (stream may not allow jumping)")
-                        return
+                        // Fork: don't stop for good (a slow or refusing server, e.g. Comet's 403, left the
+                        // bar empty all film): hang up, wait, and try again with a fresh connection.
+                        retryRounds++
+                        if (retryRounds > WorkerRetryRounds) {
+                            InAppLogger.warn(Tag, "worker $number stopped after $retryRounds rounds of $failures failures (the server keeps refusing)")
+                            return
+                        }
+                        val waitMs = WorkerRetryWaitMs shl (retryRounds - 1)
+                        InAppLogger.warn(
+                            Tag,
+                            "worker $number: $failures failures in a row (last: ${error.message}); reconnecting in ${waitMs / 1000} s " +
+                                "(round $retryRounds of $WorkerRetryRounds)",
+                        )
+                        source?.let { closeSource(it) }
+                        source = null
+                        openedUrl = null
+                        queueLock.withLock { failedSeconds.clear() }
+                        failures = 0
+                        delay(waitMs)
                     }
                     continue
                 }
@@ -609,6 +681,7 @@ internal class SeekPreviewFullSet(
                     return
                 }
                 failures = 0
+                retryRounds = 0
                 rateLimitHits = 0
                 val tookMs = mark.elapsedNow().inWholeMilliseconds
                 if (!describedVideo) {
@@ -631,16 +704,19 @@ internal class SeekPreviewFullSet(
                 available += second
                 made++
                 pictureMsTotal += tookMs
-                notePictureMade(tookMs)
+                notePictureMade(tookMs, draggingNow, result.second)
                 if (!result.third) checkDuplicateFrame(second)
                 if (result.third) {
-                    synchronized(frameTimesLock) { fromCopy += second }
+                    synchronized(frameTimesLock) {
+                        fromCopy += second
+                        copyUnverified += second
+                    }
                     maybeRecheckCopy()
                 }
                 if (verbose) {
                     InAppLogger.debug(
                         Tag,
-                        "worker $number${if (sweeper) " (whole bar)" else ""}${if (result.third) " (1080p copy)" else ""}: " +
+                        "worker $number${if (sweeper) " (whole bar)" else ""}${if (result.third) " (light copy)" else ""}${if (draggingNow) " (dragging)" else ""}: " +
                             "${second}s in $tookMs ms, ${bytes.size / 1024} KB" +
                             (result.second?.let { " [$it]" } ?: ""),
                     )
@@ -740,22 +816,41 @@ internal class SeekPreviewFullSet(
             else InAppLogger.info(Tag, "phone temperature: ${thermalName(thermal)}")
             lastThermal = thermal
         }
-        var limit = when (heavyVideo) {
-            true -> HeavyVideoWorkers
-            false -> Workers
-            null -> UnknownVideoWorkers
+        if (noNewPictures) {
+            val note = "0 picture-makers (the light copy stopped matching and no other copy matched; " +
+                "keeping the pictures already made, never back to 4K)"
+            if (note != lastLimitNote) {
+                lastLimitNote = note
+                InAppLogger.info(Tag, "using $note")
+            }
+            return 0
+        }
+        val copy = onCopy
+        var limit = when {
+            copy -> CopyWorkers
+            heavyVideo == true -> HeavyVideoWorkers
+            heavyVideo == false -> Workers
+            else -> UnknownVideoWorkers
         }
         val reasons = mutableListOf(
-            when (heavyVideo) {
-                true -> "4K/HDR video"
-                false -> "1080p or smaller"
-                null -> "video size not known yet"
+            when {
+                copy -> "pictures from the light copy"
+                heavyVideo == true -> "4K/HDR video"
+                heavyVideo == false -> "1080p or smaller"
+                else -> "video size not known yet"
             },
         )
         // Fork: while the opening screen waits for the first pictures, all picture-makers work
         // (before, "bar already covered" left 1 and the opening waited the full 5 s for one picture).
         val opening = SeekPreviewOpening.preparing
         if (opening) reasons += "opening screen"
+        // Fork: 4K/HDR straight from the file: 1 picture-maker while you just watch (2 while dragging
+        // or opening), so building the bar doesn't warm the phone.
+        if (!copy && heavyVideo == true && !isScrubbing() && !opening && limit > 1) {
+            limit = 1
+            reasons += "watching 4K, 1 at a time"
+        }
+        if (copySearching) reasons += "looking for a light copy"
         if (covered && !isScrubbing() && !opening) {
             val gentle = if (heavyVideo == true) CoveredHeavyWorkers else CoveredWorkers
             if (limit > gentle) {
@@ -780,11 +875,12 @@ internal class SeekPreviewFullSet(
         }
         when {
             thermal >= 2 -> {
-                // While you drag, 2 for a few seconds; otherwise 1 so the phone cools down.
-                limit = if (isScrubbing()) minOf(limit, 2) else minOf(limit, 1)
-                reasons += if (isScrubbing()) "phone is hot, 2 while dragging" else "phone is hot"
+                // Fork: hot: only while you drag (1), otherwise none until it cools.
+                limit = if (isScrubbing()) minOf(limit, 1) else 0
+                reasons += if (isScrubbing()) "phone is hot, 1 while dragging" else "phone is hot: resting until it cools"
             }
-            thermal == 1 && limit > 1 -> { limit = (limit + 1) / 2; reasons += "phone is warm" }
+            thermal == 1 && !isScrubbing() && limit > 1 -> { limit = 1; reasons += "phone is warm: 1 at a time" }
+            thermal == 1 && limit > 2 -> { limit = 2; reasons += "phone is warm, 2 while dragging" }
         }
         val note = "$limit picture-maker${if (limit == 1) "" else "s"} (${reasons.joinToString(", ")})"
         if (note != lastLimitNote) {
@@ -795,9 +891,10 @@ internal class SeekPreviewFullSet(
     }
 
     /**
-     * Fork: for a 4K film, look for a cached 1080p copy of the same cut in the source list and make
-     * the rest of the pictures from it (6 picture-makers instead of 3, a cooler phone). Waits for 5
-     * pictures of the playing file spread over the film to compare against.
+     * Fork: for a 4K film, look for a cached light copy (1080p, then 720p; 0.3-2.5 GB per hour) of the
+     * same cut in the source list and make the rest of the pictures from it: each picture about a third
+     * of the data and a quarter of the decoding, so a faster bar and a cooler phone. Starts as soon as
+     * there are 4 pictures of the playing file spread over the film to compare against.
      */
     private fun maybeStartCopySearch(description: String?) {
         if (copySearchStarted || local) return
@@ -807,26 +904,42 @@ internal class SeekPreviewFullSet(
             InAppLogger.info(Tag, "4K film: lighter copy is switched off in settings")
             return
         }
-        val finder = SeekPreviewCopies.finder ?: run {
+        if (SeekPreviewCopies.finder == null) {
             InAppLogger.info(Tag, "4K film: no source list here, staying on the playing file")
             return
         }
         copySearchStarted = true
-        copyJob = scope.launch(workDispatcher) {
-            val checks = waitForCheckPictures() ?: return@launch
+        copyJob = scope.launch(workDispatcher) { searchCopy(why = "4K film") }
+    }
+
+    /**
+     * Fork: finds and switches to a matching light copy (not one tried before). Returns true when the
+     * pictures now come from a copy. [afterDrift]: the copy in use stopped matching; then there is no
+     * going back to 4K: without another copy, no new pictures are made (the ones made stay).
+     */
+    private suspend fun searchCopy(why: String, afterDrift: Boolean = false): Boolean {
+        val finder = SeekPreviewCopies.finder ?: return false
+        copySearching = true
+        try {
+            val checks = waitForCheckPictures() ?: return false
             InAppLogger.info(
                 Tag,
-                "4K film: looking for a cached 1080p copy (comparing the exact moments " +
-                    "${checks.joinToString { "${it.second}s=${it.frameMs} ms" }})",
+                "$why: looking for a cached light copy (1080p, then 720p) comparing ${checks.size} exact moments " +
+                    "(${checks.joinToString { "${it.second}s=${it.frameMs} ms" }})",
             )
             val streams = runCatching { finder() }.getOrElse {
                 InAppLogger.warn(Tag, "source list failed: ${it.message}")
                 emptyList()
             }
-            val candidates = SeekPreviewCopies.candidates(streams, url)
+            val candidates = SeekPreviewCopies.candidates(streams, url, durationS, exclude = triedCopies)
             if (candidates.isEmpty()) {
-                InAppLogger.info(Tag, "no cached 1080p copy among ${streams.size} sources; staying on the playing file")
-                return@launch
+                InAppLogger.info(
+                    Tag,
+                    "no ${if (afterDrift) "other " else ""}cached light copy among ${streams.size} sources; " +
+                        if (afterDrift) "no new pictures (never back to 4K), keeping ${available.size} made" else "staying on the playing file (gentle 4K)",
+                )
+                if (afterDrift) noNewPictures = true
+                return false
             }
             val searchMark = TimeSource.Monotonic.markNow()
             val match = SeekPreviewCopies.findMatch(
@@ -834,8 +947,9 @@ internal class SeekPreviewFullSet(
                 ownDurationMs = durationS * 1000L,
                 checks = checks,
                 open = { candidate ->
-                    // Opening, the length, 5 exact moments and a possible ±3 s search (about 25 short reads).
-                    RequestBudget.add(OpenRequests + ChecksPerCopyRequests * 3)
+                    triedCopies += candidate.url.substringBefore('?')
+                    // Opening, the length, up to 8 exact moments and a possible ±10 s search.
+                    RequestBudget.add(OpenRequests + ChecksPerCopyRequests * 4)
                     openSeekPreviewFrameSource(candidate.url, candidate.headers)
                 },
                 widthPx = FullSetWidthPx,
@@ -843,40 +957,57 @@ internal class SeekPreviewFullSet(
             if (match == null) {
                 InAppLogger.info(
                     Tag,
-                    "no matching 1080p copy after ${searchMark.elapsedNow().inWholeSeconds} s; staying on the playing file",
+                    "no matching light copy after ${searchMark.elapsedNow().inWholeSeconds} s; " +
+                        if (afterDrift) "no new pictures (never back to 4K), keeping ${available.size} made" else "staying on the playing file (gentle 4K)",
                 )
-                return@launch
+                if (afterDrift) noNewPictures = true
+                return false
             }
             runCatching { match.source.close() }
-            if (closed) return@launch
+            if (closed) return false
             pictureShiftMs = match.shiftMs
+            pictureScale = match.scale
             copyLabel = match.candidate.label
             pictureHeaders = match.candidate.headers
             pictureUrl = match.candidate.url
-            heavyVideo = false
+            noNewPictures = false
+            copyRecheckFailures = 0
+            copyPicturesSinceCheck = 0
+            // Fork: with light pictures the whole-bar pass goes down to every 30 s (fewer repeats while dragging).
+            queueLock.withLock {
+                val sweep = sweepPlan(durationS, planAnchorS, halfMinute = true).filter { isWanted(it) }
+                sweepQueue = sweep.iterator()
+                covered = sweep.isEmpty()
+            }
             InAppLogger.info(
                 Tag,
-                "seek-bar pictures now come from the 1080p copy (${match.candidate.label}" +
+                "seek-bar pictures now come from the ${match.candidate.resolutionLines}p copy (${match.candidate.label}" +
                     (if (match.shiftMs != 0L) ", its scenes ${match.shiftMs} ms ${if (match.shiftMs > 0) "later" else "earlier"}" else "") +
-                    "); found in ${searchMark.elapsedNow().inWholeSeconds} s; up to $Workers picture-makers; " +
-                    "checked again every $CopyRecheckEvery pictures",
+                    (if (match.scale != 1.0) ", 25 fps speed corrected" else "") +
+                    "); found in ${searchMark.elapsedNow().inWholeSeconds} s; up to $CopyWorkers picture-makers, " +
+                    "whole bar every 30 s first; checked again every $CopyRecheckEvery pictures; never back to 4K",
             )
+            return true
+        } finally {
+            copySearching = false
         }
     }
 
     /**
-     * Five pictures of the playing file spread over the film (not the first 2 or last 5 minutes),
-     * made this session so the exact time of each frame is known, or null if closed.
+     * Up to 8 pictures of the playing file spread over the film (not the first 2 or last 5 minutes),
+     * made this session so the exact time of each frame is known; at least 4. Null if closed or none
+     * after 3 minutes.
      */
     private suspend fun waitForCheckPictures(): List<SeekPreviewCheckPicture>? {
         val from = 120
         val to = (durationS - 300).coerceAtLeast(from + 50)
         val waitMark = TimeSource.Monotonic.markNow()
         while (!closed) {
-            val timed = synchronized(frameTimesLock) { HashMap(frameTimes) }
+            val timed = synchronized(frameTimesLock) { HashMap(frameTimes).filterKeys { it !in fromCopy } }
             val inside = timed.keys.filter { it in from..to }.sorted()
-            if (inside.size >= 5) {
-                val chosen = (0 until 5).map { i -> inside[(i * (inside.size - 1)) / 4] }
+            if (inside.size >= 4) {
+                val count = minOf(8, inside.size)
+                val chosen = (0 until count).map { i -> inside[(i * (inside.size - 1)) / (count - 1)] }.distinct()
                 val pictures = chosen.mapNotNull { second ->
                     val jpeg = SeekPreviewDisk.read(setId, "$second.jpg") ?: return@mapNotNull null
                     SeekPreviewCheckPicture(second, timed.getValue(second), jpeg)
@@ -887,17 +1018,19 @@ internal class SeekPreviewFullSet(
                 InAppLogger.info(Tag, "4K film: not enough pictures to compare a copy with after 3 min; staying on the playing file")
                 return null
             }
-            delay(2_000L)
+            delay(1_000L)
         }
         return null
     }
 
     /**
-     * Fork: every [CopyRecheckEvery] pictures from the 1080p copy, compare one moment again with the
-     * playing file. Two misses in a row: back to the playing file, and the copy's pictures are deleted.
+     * Fork: every [CopyRecheckEvery] pictures from the light copy, compare one moment again with the
+     * playing file. Two misses in a row: first re-align the copy there (±10 s); if it can't be, the
+     * pictures made since the last good check are removed and the next light copy is tried. Never back
+     * to 4K: with no other copy, no new pictures are made.
      */
     private fun maybeRecheckCopy() {
-        if (pictureUrl == url || copyRecheckRunning || closed) return
+        if (!onCopy || copyRecheckRunning || closed) return
         copyPicturesSinceCheck++
         if (copyPicturesSinceCheck < CopyRecheckEvery) return
         copyPicturesSinceCheck = 0
@@ -905,6 +1038,7 @@ internal class SeekPreviewFullSet(
         val copyUrl = pictureUrl
         val copyHeaders = pictureHeaders
         val shift = pictureShiftMs
+        val scale = pictureScale
         scope.launch(workDispatcher) {
             var own: SeekPreviewFrameSource? = null
             var copy: SeekPreviewFrameSource? = null
@@ -916,7 +1050,8 @@ internal class SeekPreviewFullSet(
                 val ownJpeg = own.frameJpeg(second * 1000L, FullSetWidthPx) ?: return@launch
                 val ownMs = own.lastFrameMs() ?: return@launch
                 copy = openSeekPreviewFrameSource(copyUrl, copyHeaders) ?: return@launch
-                val copyJpeg = (copy.exactFrameJpeg(ownMs + shift, FullSetWidthPx) ?: copy.frameJpeg(ownMs + shift, FullSetWidthPx))
+                val copyAt = (ownMs * scale).toLong() + shift
+                val copyJpeg = (copy.exactFrameJpeg(copyAt, FullSetWidthPx) ?: copy.frameJpeg(copyAt, FullSetWidthPx))
                     ?: return@launch
                 val verdict = SeekPreviewCopies.sameScene(ownJpeg, copyJpeg)
                 if (verdict == null) {
@@ -925,27 +1060,41 @@ internal class SeekPreviewFullSet(
                 }
                 if (verdict.first) {
                     copyRecheckFailures = 0
+                    synchronized(frameTimesLock) { copyUnverified.clear() }
                     InAppLogger.info(Tag, "copy re-check at ${second}s: still the same (${verdict.second}%)")
                     return@launch
                 }
                 copyRecheckFailures++
                 InAppLogger.warn(Tag, "copy re-check at ${second}s: different (${verdict.second}%), miss $copyRecheckFailures of 2")
-                if (copyRecheckFailures >= 2 && !closed) {
-                    val removed = synchronized(frameTimesLock) { fromCopy.toList().also { fromCopy.clear() } }
-                    pictureUrl = url
-                    pictureHeaders = headers
-                    pictureShiftMs = 0L
-                    heavyVideo = true
-                    removed.forEach { removedSecond ->
-                        available -= removedSecond
-                        SeekPreviewDisk.deleteFile(setId, "$removedSecond.jpg")
-                    }
-                    InAppLogger.warn(
+                if (copyRecheckFailures < 2 || closed) return@launch
+                // Backup 1: re-align (the timing drifted, e.g. an extra scene in one version).
+                val realigned = SeekPreviewCopies.realign(copy, ownJpeg, ownMs, scale, shift, FullSetWidthPx)
+                if (realigned != null) {
+                    val (newShift, score) = realigned
+                    copyRecheckFailures = 0
+                    val moved = abs(newShift - shift)
+                    val removed = if (moved > 2_000L) removeCopyPictures(unverifiedOnly = false) else 0
+                    pictureShiftMs = newShift
+                    InAppLogger.info(
                         Tag,
-                        "the 1080p copy (${copyLabel ?: "?"}) drifted from the playing file: back to the playing file, " +
-                            "${removed.size} copy pictures removed and made again",
+                        "copy re-aligned at ${second}s: scenes now ${newShift} ms (was ${shift} ms, ${score}%); " +
+                            if (removed > 0) "$removed copy pictures made again with the new timing" else "pictures kept (within 2 s)",
                     )
+                    return@launch
                 }
+                // Backup 2: the next light copy (1080p, then 720p). Never back to 4K.
+                val removed = removeCopyPictures(unverifiedOnly = true)
+                InAppLogger.warn(
+                    Tag,
+                    "the light copy (${copyLabel ?: "?"}) no longer matches and couldn't be re-aligned: $removed pictures made since " +
+                        "the last good check removed; trying the next copy",
+                )
+                noNewPictures = true
+                own?.let { closeSource(it) }
+                own = null
+                copy?.let { closeSource(it) }
+                copy = null
+                searchCopy(why = "copy stopped matching", afterDrift = true)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
@@ -956,6 +1105,21 @@ internal class SeekPreviewFullSet(
                 copyRecheckRunning = false
             }
         }
+    }
+
+    /** Fork: deletes copy pictures (all, or only those since the last good re-check); returns how many. */
+    private fun removeCopyPictures(unverifiedOnly: Boolean): Int {
+        val removed = synchronized(frameTimesLock) {
+            val list = if (unverifiedOnly) copyUnverified.toList() else fromCopy.toList()
+            fromCopy -= list.toSet()
+            copyUnverified.clear()
+            list
+        }
+        removed.forEach { removedSecond ->
+            available -= removedSecond
+            SeekPreviewDisk.deleteFile(setId, "$removedSecond.jpg")
+        }
+        return removed.size
     }
 
     /**
@@ -971,7 +1135,13 @@ internal class SeekPreviewFullSet(
             .sortedBy { abs(it - anchor) }.take(OpeningPictures)
         val have = runCatching { target.count { it in available } }.getOrDefault(0)
         val blocked = blockedReason() ?: if (aliveWorkers <= 0) "picture-makers stopped" else null
-        return SeekPreviewOpeningStatus(ready = have, wanted = target.size, total = available.size, blocked = blocked)
+        return SeekPreviewOpeningStatus(
+            ready = have,
+            wanted = target.size,
+            total = available.size,
+            blocked = blocked,
+            wholeBar = baseComplete(),
+        )
     }
 
     private var baseCompleteCache = false
@@ -987,34 +1157,42 @@ internal class SeekPreviewFullSet(
     }
 
     // Fork: for the energy line in the log (detailed logs only): pictures made recently and how long they took.
-    private val recentPictures = ArrayDeque<Pair<TimeSource.Monotonic.ValueTimeMark, Long>>()
+    private class RecentPicture(val at: TimeSource.Monotonic.ValueTimeMark, val tookMs: Long, val dragging: Boolean, val downloadedKb: Int)
+    private val recentPictures = ArrayDeque<RecentPicture>()
     private val recentLock = SynchronizedObject()
     private var duplicateFrames = 0
     private var duplicateLogs = 0
     private var videoSummary: String? = null
 
-    private fun notePictureMade(tookMs: Long) {
+    private fun notePictureMade(tookMs: Long, dragging: Boolean, timings: String?) {
+        val downloadedKb = timings?.let { DownloadedKb.find(it)?.groupValues?.get(1)?.toIntOrNull() } ?: 0
         synchronized(recentLock) {
-            recentPictures.addLast(TimeSource.Monotonic.markNow() to tookMs)
+            recentPictures.addLast(RecentPicture(TimeSource.Monotonic.markNow(), tookMs, dragging, downloadedKb))
             while (recentPictures.size > 400) recentPictures.removeFirst()
         }
     }
 
     /** Fork: one short line for the energy log: what the seek bar did in the last minute. */
     fun energyNote(): String {
-        val (count, totalMs) = synchronized(recentLock) {
-            while (recentPictures.isNotEmpty() && recentPictures.first().first.elapsedNow().inWholeMilliseconds > 60_000L) {
+        val recent = synchronized(recentLock) {
+            while (recentPictures.isNotEmpty() && recentPictures.first().at.elapsedNow().inWholeMilliseconds > 60_000L) {
                 recentPictures.removeFirst()
             }
-            recentPictures.size to recentPictures.sumOf { it.second }
+            recentPictures.toList()
         }
+        val count = recent.size
+        val totalMs = recent.sumOf { it.tookMs }
+        val dragging = recent.count { it.dragging }
+        val downloadedKb = recent.sumOf { it.downloadedKb }
         val state = when {
             closed -> "stopped"
             blockedReason() != null -> "off (${blockedReason()})"
             else -> lastLimitNote ?: "starting"
         }
         return "seek bar: $count pictures in the last minute" +
-            (if (count > 0) " (about ${totalMs / count} ms each)" else "") +
+            (if (count > 0) " (about ${totalMs / count} ms each; ${count - dragging} while watching, $dragging while dragging; " +
+                "${downloadedKb / 1024} MB downloaded for pictures)" else "") +
+            (if (onCopy) ", from the light copy ${copyLabel ?: ""}" else if (copySearching) ", looking for a light copy" else "") +
             ", ${available.size} saved, ${baseLine()}, $state" +
             (if (duplicateFrames > 0) ", $duplicateFrames pictures were the same frame as a neighbour" else "") +
             (videoSummary?.let { "; video: $it" } ?: "")
@@ -1051,13 +1229,17 @@ internal class SeekPreviewFullSet(
             description.contains("HDR") || description.contains("HLG") || description.contains("Dolby Vision")
     }
 
-    /** Fork: the whole-bar pass: every 5 minutes, then every minute, each from where you are outward. */
-    private fun sweepPlan(durationS: Int, anchorS: Int): List<Int> {
+    /**
+     * Fork: the whole-bar pass: every 5 minutes, then every minute (then every 30 s with [halfMinute],
+     * for light copies), each from where you are outward.
+     */
+    private fun sweepPlan(durationS: Int, anchorS: Int, halfMinute: Boolean = false): List<Int> {
         val last = (durationS - 2).coerceAtLeast(0)
         val grid = (0..last step FullSetStepS).toList()
         val ordered = LinkedHashSet<Int>()
         grid.filter { it % 300 == 0 }.sortedBy { abs(it - anchorS) }.forEach { ordered += it }
         grid.filter { it % 60 == 0 }.sortedBy { abs(it - anchorS) }.forEach { ordered += it }
+        if (halfMinute) grid.filter { it % BaseStepS == 0 }.sortedBy { abs(it - anchorS) }.forEach { ordered += it }
         return ordered.toList()
     }
 
@@ -1071,11 +1253,18 @@ internal class SeekPreviewFullSet(
         val anchor = (anchorS / FullSetStepS) * FullSetStepS
         val ordered = LinkedHashSet<Int>()
         fun add(list: List<Int>) = list.sortedBy { abs(it - anchor) }.forEach { ordered += it }
+        // Fork: for the finger, the side it's moving towards comes first (counted as half as far).
+        val direction = if (finger) fingerDirection else 0
+        fun addAhead(list: List<Int>) = list.sortedBy {
+            val distance = abs(it - anchor)
+            if (direction == 0 || (it - anchor) * direction >= 0) distance * 2 else distance * 4
+        }.forEach { ordered += it }
         // Fork: for the finger, a picture every 30 s for 2 minutes each way first, so a moving finger
         // soon has something close everywhere; then every 10 s right around it.
         if (finger) {
             ordered += anchor
-            add(grid.filter { it % BaseStepS == 0 && abs(it - anchor) <= FingerCoarseAroundS })
+            addAhead(grid.filter { it % BaseStepS == 0 && abs(it - anchor) <= FingerCoarseAroundS })
+            addAhead(grid.filter { abs(it - anchor) <= FineAroundS })
         }
         add(grid.filter { abs(it - anchor) <= FineAroundS })
         add(grid.filter { it % 300 == 0 })
@@ -1242,8 +1431,16 @@ internal class SeekPreviewFullSet(
     }
 }
 
-/** Fork: seek-bar pictures ready for the opening screen. */
-internal class SeekPreviewOpeningStatus(val ready: Int, val wanted: Int, val total: Int, val blocked: String?)
+/** Fork: seek-bar pictures ready for the opening screen ([wholeBar]: a picture every 30 s across the film). */
+internal class SeekPreviewOpeningStatus(
+    val ready: Int,
+    val wanted: Int,
+    val total: Int,
+    val blocked: String?,
+    val wholeBar: Boolean = false,
+)
+
+private val DownloadedKb = Regex("(\\d+) KB downloaded")
 
 /** Fork: set when a picture took too long. */
 private class Stall {
