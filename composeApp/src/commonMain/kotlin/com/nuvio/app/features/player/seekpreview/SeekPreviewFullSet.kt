@@ -162,6 +162,13 @@ internal class SeekPreviewFullSet(
     private var copySearchStarted = false
     private var copyJob: Job? = null
 
+    // Fork: picture-maker 1's connection, opened as soon as the player has the link (before the
+    // video's length is known), so the first pictures don't wait 3-6 s to connect.
+    @Volatile
+    private var prewarmed: SeekPreviewFrameSource? = null
+    private var prewarmJob: Job? = null
+    private var prewarmStarted = false
+
     @Volatile
     private var backoffUntilMs = 0L
     @Volatile
@@ -215,8 +222,43 @@ internal class SeekPreviewFullSet(
         }
     }
 
+    /**
+     * Fork: opens picture-maker 1's connection and makes the 0 s picture straight away, while the
+     * player is still opening the video. Skipped where the pictures wouldn't run (mobile data etc.).
+     */
+    fun prewarm() {
+        if (prewarmStarted || local || closed) return
+        prewarmStarted = true
+        blockedReason()?.let { reason ->
+            InAppLogger.info(Tag, "not warming up early: $reason")
+            return
+        }
+        prewarmJob = scope.launch(workDispatcher) {
+            val mark = TimeSource.Monotonic.markNow()
+            RequestBudget.add(OpenRequests + 1)
+            val source = runCatching { openSeekPreviewFrameSource(url, headers) }.getOrNull() ?: return@launch
+            val jpeg = runCatching { source.frameJpeg(0L, FullSetWidthPx) }.getOrNull()
+            if (jpeg != null && SeekPreviewDisk.write(setId, "0.jpg", jpeg)) available += 0
+            if (closed) {
+                closeSource(source)
+                return@launch
+            }
+            prewarmed = source
+            InAppLogger.info(
+                Tag,
+                "connected early (while the video opens) in ${mark.elapsedNow().inWholeMilliseconds} ms" +
+                    (source.lastTimings()?.let { " [$it]" } ?: ""),
+            )
+        }
+    }
+
     fun stop() {
         closed = true
+        prewarmJob?.cancel()
+        prewarmed?.let { early ->
+            prewarmed = null
+            scope.launch { closeSource(early) }
+        }
         // Fork: the 1080p-copy search stops with the player (it used to carry on after leaving).
         copyJob?.cancel()
         job?.cancel()
@@ -288,8 +330,9 @@ internal class SeekPreviewFullSet(
         job?.isActive == true && !closed && aliveWorkers > 0 && blockedReason() == null
 
     private suspend fun worker(number: Int) {
-        var source: SeekPreviewFrameSource? = null
-        var openedUrl: String? = null
+        // Picture-maker 1 takes the connection opened early, if there is one.
+        var source: SeekPreviewFrameSource? = if (number == 1) prewarmed.also { prewarmed = null } else null
+        var openedUrl: String? = if (source != null) url else null
         var failures = 0
         var idleSince: TimeSource.Monotonic.ValueTimeMark? = null
         try {

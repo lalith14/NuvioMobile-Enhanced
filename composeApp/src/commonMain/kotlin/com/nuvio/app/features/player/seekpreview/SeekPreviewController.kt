@@ -123,6 +123,12 @@ internal class SeekPreviewController(
     } else {
         null
     }
+
+    init {
+        // Fork: connect for the seek-bar pictures while the player is still opening the video.
+        fullSet?.prewarm()
+    }
+
     private var fullSetShowJob: Job? = null
     private var lastLoggedSavedSecond = -1
     private var dragLogged = false
