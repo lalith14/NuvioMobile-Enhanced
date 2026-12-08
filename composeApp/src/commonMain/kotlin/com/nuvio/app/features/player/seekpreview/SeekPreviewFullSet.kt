@@ -196,10 +196,8 @@ internal class SeekPreviewFullSet(
     private val frameTimes = HashMap<Int, Long>()
     private val frameTimesLock = SynchronizedObject()
 
-    // Fork: picture-maker 1's connection, opened as soon as the player has the link (before the
-    // video's length is known), so the first pictures don't wait 3-6 s to connect.
-    @Volatile
-    /** Fork: connections opened early, waiting for a picture-maker to take them. */
+    // Fork: connections opened as soon as the player has the link (before the video's length is
+    // known), so the first pictures don't wait 3-6 s to connect; picture-makers take them.
     private val prewarmed = ArrayDeque<SeekPreviewFrameSource>()
     private val prewarmedLock = SynchronizedObject()
     private val prewarmJobs = mutableListOf<Job>()
