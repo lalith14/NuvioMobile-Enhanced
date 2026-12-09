@@ -44,8 +44,11 @@ private const val SlowPictureMs = 2_500L
 private const val HeavyVideoWorkers = 3
 private const val UnknownVideoWorkers = 3
 
-/** Fork (9 Dec): 4K straight from the file while you just watch (3 while dragging or opening). */
-private const val WatchingHeavyWorkers = 2
+/**
+ * Fork (9 Dec): 4K straight from the file while you just watch: 3, as many as while dragging (the old
+ * main app f0c3fbd61 did this and felt much quicker; warm/hot rules and cooler video still apply).
+ */
+private const val WatchingHeavyWorkers = 3
 
 /** Fork (9 Dec): a link whose file name says 4K starts the light-copy check before the first picture. */
 private val LinkSays4K = Regex("(?i)(2160p|(?<![a-z0-9])4k(?![a-z0-9])|(?<![a-z])uhd(?![a-z]))")
@@ -505,8 +508,9 @@ internal class SeekPreviewFullSet(
                     isScrubbing() || SeekPreviewOpening.preparing -> 0L
                     // Fork (9 Dec): 1080p and light copies at full speed (seek-bar pictures use 3-7% of
                     // one core); only 4K straight from the file keeps a gentle pace while you watch.
+                    // 4K too since 9 Dec (owner: the old main app's full speed felt much quicker).
                     onCopy -> 0L
-                    heavyVideo == true -> WatchingHeavyGapMs
+                    heavyVideo == true -> 0L
                     else -> 0L
                 }
                 if (gapMs > 0L) {

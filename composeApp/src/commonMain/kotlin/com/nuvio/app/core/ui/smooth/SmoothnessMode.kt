@@ -14,13 +14,14 @@ import com.nuvio.app.features.downloads.DownloadNetworkGuard
  */
 object SmoothnessMode {
     private const val UserEnabledKey = "fork_smoothness_mode_enabled"
-    private const val AutomaticKey = "fork_smoothness_mode_automatic"
+    // Fork (9 Dec): v2/v3 keys put the recommended values back once (owner asked for all of them on).
+    private const val AutomaticKey = "fork_smoothness_mode_automatic_v2"
     private const val SeekPreviewsMobileKey = "fork_seek_previews_mobile_v1"
     // Fork: v2 = on by default (light copies only, never back to 4K); the v1 choice (off by default) is ignored.
-    private const val SeekPreviewsCopyKey = "fork_seek_previews_copy_v2"
+    private const val SeekPreviewsCopyKey = "fork_seek_previews_copy_v3"
     private const val MobileEssentialsKey = "fork_save_mobile_data_v2"
     private const val SeekPreviewDebugKey = "fork_seek_preview_debug_v2"
-    private const val PrepareBeforePlayingKey = "fork_prepare_before_playing_v1"
+    private const val PrepareBeforePlayingKey = "fork_prepare_before_playing_v2"
 
     var userEnabled: Boolean by mutableStateOf(SmoothnessPlatform.loadBoolean(UserEnabledKey) ?: false)
         private set
