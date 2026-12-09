@@ -50,6 +50,8 @@ internal data class SmartStreamInfo(
     val instant: SmartInstant,
     val isLowQuality: Boolean,
     val languages: SmartStreamLanguages = SmartStreamLanguages(emptySet(), multiAudio = false),
+    // Fork: Dolby Vision with an HDR10 picture underneath (profile 8, "DV HDR10"); without it, usually profile 5.
+    val dolbyVisionWithHdr10: Boolean = false,
 ) {
     fun summary(instantLabel: String?): String = listOfNotNull(
         resolution?.label,
@@ -158,7 +160,14 @@ internal object SmartStreamQuality {
             instant = readInstant(stream, raw),
             isLowQuality = lowQuality.containsMatchIn(text) && !webdl.containsMatchIn(text) && !bluray.containsMatchIn(text),
             languages = SmartLanguageReader.read(raw, text, parsed?.languages.orEmpty()),
+            dolbyVisionWithHdr10 = hasHdr10Underneath(text, parsed?.hdr.orEmpty()),
         )
+    }
+
+    // Fork: "DV" together with "HDR"/"HDR10"/"HDR10+" in the name.
+    private fun hasHdr10Underneath(text: String, parsed: List<String>): Boolean {
+        val all = (parsed.joinToString(" ").lowercase() + " " + text)
+        return dolbyVision.containsMatchIn(all) && (hdr10Plus.containsMatchIn(all) || hdr10.containsMatchIn(all))
     }
 
     private fun readResolution(text: String, parsed: String?): SmartResolution? {

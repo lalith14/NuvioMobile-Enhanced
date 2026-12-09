@@ -34,6 +34,15 @@ internal object SmartLanguageReader {
         add("ms", "msa", "malay")
         add("ta", "tam", "tamil")
         add("te", "tel", "telugu")
+        // Fork (9 Dec): Indian languages that were missing, so "[Malayalam + Kannada]" read as no
+        // language (= English for an English first choice). Short forms only where release names use
+        // them; "ben" is left out (the release group "Ben The Men").
+        add("ml", "mal", "malayalam")
+        add("kn", "kan", "kannada")
+        add("bn", "bengali", "bangla")
+        add("mr", "marathi")
+        add("pa", "punjabi")
+        add("gu", "gujarati")
         add("uk", "ukr", "ukrainian")
         add("he", "heb", "hebrew")
         add("cs", "cze", "ces", "czech")
@@ -64,7 +73,8 @@ internal object SmartLanguageReader {
             (tokenCodes[key] ?: key.takeIf { it.length == 2 })?.let(codes::add)
         }
         flagCodes.forEach { (flag, code) -> if (raw.contains(flag)) codes += code }
-        val tokens = text.split(' ').filter { it.isNotBlank() }
+        // Fork: "+" and "&" join languages too ("Tam+Hin+Tel+Mal+Kan").
+        val tokens = text.split(' ', '+', '&').filter { it.isNotBlank() }
         tokens.forEach { token -> tokenCodes[token]?.let(codes::add) }
         val multi = tokens.any { it in multiTokens }
         return SmartStreamLanguages(codes = codes, multiAudio = multi)

@@ -350,7 +350,8 @@ internal class SeekPreviewController(
         if (dragLogged) {
             // Fork: one line per drag; a drag that was mostly over empty parts of the bar switches on
             // full detail for the next 20 s.
-            val mostlyEmpty = dragPositions >= 10 && dragNone * 3 > dragPositions
+            // (Only once the bar should already be full: early in a video empty parts are normal.)
+            val mostlyEmpty = fullSet?.isCovered == true && dragPositions >= 10 && dragNone * 3 > dragPositions
             InAppLogger.info(LogTag, "drag ended; ${fullSet?.count ?: 0} saved pictures${dragSummary()}")
             if (mostlyEmpty) SeekPreviewLog.problem(LogTag, "drag over parts of the bar with no pictures")
         }

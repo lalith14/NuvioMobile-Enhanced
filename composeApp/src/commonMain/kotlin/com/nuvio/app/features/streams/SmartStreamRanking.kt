@@ -145,7 +145,11 @@ internal object SmartStreamRanking {
 
         if (info.hdr != null && device.screen.hdr) {
             if (info.hdr in device.screen.hdrFormats) {
-                val bonus = 10.0 + 4.0 * info.hdr.rank
+                // Fork (9 Dec): this player shows Dolby Vision through the same HDR path as HDR10 (no
+                // real Dolby Vision mode on iPhone), so HDR10, HDR10+ and Dolby Vision with HDR10
+                // underneath are equal; Dolby Vision only (usually profile 5: colours rebuilt every
+                // frame, more work) comes just below them.
+                val bonus = if (forkHdrRank(info) >= 2) 14.0 else 11.0
                 score += if (target.saveData) bonus / 2 else bonus
             } else if (info.hdr == SmartHdr.DOLBY_VISION) {
                 score -= 10.0
@@ -165,11 +169,9 @@ internal object SmartStreamRanking {
             SmartSource.HDTV -> 1.0
             null -> 2.0
         }
-        score += when {
-            SmartAudio.ATMOS in info.audio || SmartAudio.DOLBY_DIGITAL in info.audio -> 3.0
-            info.audio.isNotEmpty() -> 1.0
-            else -> 0.0
-        }
+        // Fork (9 Dec): no points for the audio format: through this player on a phone, Atmos, TrueHD,
+        // DTS and Dolby Digital Plus all play as the same mix (and addons mislabel them, e.g.
+        // "TRUE WEB-DL" read as TrueHD). The Audio filter still works.
 
         score += languageScore(info.languages, target.languages)
 
@@ -205,7 +207,7 @@ internal object SmartStreamRanking {
             ranked.sortedWith(compareByDescending<SmartRankedStream> { it.score }.thenBy { it.index })
         SmartSortMode.HIGHEST_QUALITY -> ranked.sortedWith(
             compareByDescending<SmartRankedStream> { it.info.resolution?.lines ?: 0 }
-                .thenByDescending { it.info.hdr?.rank ?: 0 }
+                .thenByDescending { forkHdrRank(it.info) }
                 .thenByDescending { it.info.source?.rank ?: 0 }
                 .thenByDescending { it.info.sizeBytes ?: 0L }
                 .thenBy { it.index },
@@ -220,6 +222,13 @@ internal object SmartStreamRanking {
                 .thenByDescending { it.score }
                 .thenBy { it.index },
         )
+    }
+
+    /** Fork: 2 = HDR10, HDR10+ or Dolby Vision with HDR10 underneath; 1 = Dolby Vision only; 0 = none. */
+    private fun forkHdrRank(info: SmartStreamInfo): Int = when {
+        info.hdr == null -> 0
+        info.hdr == SmartHdr.DOLBY_VISION && !info.dolbyVisionWithHdr10 -> 1
+        else -> 2
     }
 
     internal fun languageScore(languages: SmartStreamLanguages, preferred: List<String>): Double {

@@ -901,14 +901,16 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
                     isScrubbingTimeline = false
                     scrubbingPositionMs = null
                 } else {
+                    // Fork: whether that spot is already loaded ahead (then it should start at once).
+                    val alreadyLoaded = targetMs in playbackSnapshot.positionMs..playbackSnapshot.bufferedPositionMs
                     seekLanding = seekPreview?.landingFor(targetMs).also { landing ->
                         InAppLogger.info(
                             "Player/SeekPreview",
-                            "let go at ${targetMs / 1000}s: " + if (landing != null) {
+                            "let go at ${targetMs / 1000}s: " + (if (landing != null) {
                                 "showing the chosen picture until the video gets there"
                             } else {
                                 "no picture close enough to show while it loads"
-                            },
+                            }) + "; that spot is " + if (alreadyLoaded) "already loaded" else "not loaded yet",
                         )
                     }
                     // Fork: land on the full picture you saw (starts at once, no decoding forward).

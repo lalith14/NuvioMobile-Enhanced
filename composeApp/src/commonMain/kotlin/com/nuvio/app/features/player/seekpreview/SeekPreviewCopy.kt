@@ -9,23 +9,40 @@ import com.nuvio.app.features.streams.SmartStreamQuality
 import com.nuvio.app.features.streams.StreamItem
 import org.jetbrains.compose.resources.ExperimentalResourceApi
 import org.jetbrains.compose.resources.decodeToImageBitmap
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.time.TimeSource
 import kotlin.math.abs
 import kotlin.math.sqrt
 
 private const val Tag = "Player/SeekPreview/Copy"
 
-/** Lengths this close are the same cut: 8 s, or 0.5% of a long film (a 25 fps European copy is 4% shorter). */
-private const val SameLengthMs = 8_000L
-private const val SameLengthFraction = 0.005
+/**
+ * Fork (9 Dec): length doesn't decide any more (releases of the same episode differ by 35-76 s); a copy
+ * more than this far off is a different version. Differences of at least [MinOffsetToTryMs] are tried
+ * as a time difference (extra time at the start).
+ */
+private const val MaxLengthDifferenceMs = 5 * 60_000L
+private const val MinOffsetToTryMs = 2_000L
+
+/** Fork: each copy gets this long to open, and again to compare (one stuck copy can't hold up the others). */
+private const val PerCopyLimitMs = 12_000L
 
 /** How many copies are tried before giving up and staying on the playing file. */
 private const val MaxCopiesTried = 4
 
-/** Pictures compared per copy (up to 8), and how many must match: 4 of 8 (3 when fewer could be compared). */
+/** Pictures compared per copy (up to 8), and how many must match (the check stops as soon as 3 do). */
 private const val ChecksPerCopy = 8
 private const val MatchesNeeded = 3
-private const val MatchesNeededFull = 4
 
 /** Fork: copy size per hour of video. Preferred range first, then the next; smaller or bigger copies are skipped. */
 private const val PreferredMinBytesPerHour = 300L * 1024 * 1024
@@ -39,9 +56,9 @@ private const val PalRatioTolerance = 0.003
 /** Correlation of two small grey pictures (brightness order, black bars cut off) at or above which they show the same scene. */
 private const val SameScene = 0.75
 
-/** A copy may start up to this much earlier or later (different studio logos at the start): coarse 1 s steps, then 250 ms. */
+/** Around each time difference tried, ±this much more: coarse 2 s steps, then 250 ms within ±1 s. */
 private const val MaxShiftMs = 10_000L
-private const val ShiftStepMs = 1_000L
+private const val ShiftStepMs = 2_000L
 private const val FineShiftAroundMs = 1_000L
 private const val FineShiftStepMs = 250L
 
@@ -153,145 +170,205 @@ internal object SeekPreviewCopies {
     }
 
     /**
-     * Opens each candidate and keeps the first that is the same cut: about the same length (or a 25 fps
-     * copy, 4.1% shorter), and the same scenes at the exact times of the playing file's [checks] (a full
-     * picture of the 4K file is compared with the copy's frame at that very moment). If they don't match
-     * straight away, looks for a start difference of up to ±10 s (1 s steps, then 250 ms). Up to 8
-     * moments are compared; 4 must match (3 when fewer could be compared). Returns the match still
-     * open, or null (every source is closed then).
+     * Fork (9 Dec, root fix): checks every candidate at the same time and keeps the first that shows the
+     * same scenes. Before, a copy was rejected when its length differed by more than ~15 s, but releases
+     * of the same episode often carry extra seconds (a logo or recap at the start, credits at the end:
+     * 35-76 s in the 9 Dec logs), and the time search only reached ±10 s. Now the length only says which
+     * time differences to try: none (extra time at the end) and the whole difference (extra time at the
+     * start), each with a ±10 s search; the pictures decide (3 moments must match). Each copy opens
+     * straight away (its link is fetched while the playing file's comparison pictures are still being
+     * made), and gets [PerCopyLimitMs] for opening and again for comparing. Returns the match still
+     * open, or null (every other copy is closed).
      */
     suspend fun findMatch(
         candidates: List<SeekPreviewCopyCandidate>,
         ownDurationMs: Long,
-        checks: List<SeekPreviewCheckPicture>,
+        checks: suspend () -> List<SeekPreviewCheckPicture>?,
         open: (SeekPreviewCopyCandidate) -> SeekPreviewFrameSource?,
+        warmUpMs: Long,
         widthPx: Int,
-    ): SeekPreviewCopyMatch? {
-        val own = checks.take(ChecksPerCopy).mapNotNull { check -> signature(check.jpeg)?.let { check to it } }
-        if (own.size < MatchesNeeded) {
-            InAppLogger.info(Tag, "only ${own.size} usable pictures of the playing file to compare (others too dark or flat)")
-            return null
-        }
-        val needed = if (own.size >= ChecksPerCopy) MatchesNeededFull else MatchesNeeded
-        val allowedMs = maxOf(SameLengthMs, (ownDurationMs * SameLengthFraction).toLong())
-        for ((index, candidate) in candidates.withIndex()) {
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            val tag = "copy ${index + 1}/${candidates.size} (${candidate.label})"
-            val mark = kotlin.time.TimeSource.Monotonic.markNow()
-            val source = runCatching { open(candidate) }.getOrNull()
-            if (source == null) {
-                InAppLogger.info(Tag, "$tag: can't be opened here")
-                continue
+    ): SeekPreviewCopyMatch? = coroutineScope {
+        val dispatcher = Dispatchers.IO.limitedParallelism(MaxCopiesTried)
+        val own = async {
+            val pictures = checks() ?: return@async null
+            val usable = pictures.take(ChecksPerCopy).mapNotNull { check -> signature(check.jpeg)?.let { check to it } }
+            if (usable.size < MatchesNeeded) {
+                InAppLogger.info(Tag, "only ${usable.size} usable pictures of the playing file to compare (others too dark or flat)")
+                null
+            } else {
+                usable
             }
-            var keep = false
-            try {
-                fun theirs(atMs: Long): DoubleArray? {
-                    val jpeg = runCatching {
-                        source.exactFrameJpeg(atMs.coerceAtLeast(0L), widthPx) ?: source.frameJpeg(atMs.coerceAtLeast(0L), widthPx)
-                    }.getOrNull() ?: return null
-                    return signature(jpeg)
+        }
+        val found = CompletableDeferred<SeekPreviewCopyMatch?>()
+        val sourcesLock = Mutex()
+        val sources = mutableListOf<SeekPreviewFrameSource>()
+        val jobs = candidates.mapIndexed { index, candidate ->
+            launch(dispatcher) {
+                val tag = "copy ${index + 1}/${candidates.size} (${candidate.label})"
+                val mark = TimeSource.Monotonic.markNow()
+                InAppLogger.info(Tag, "$tag: checking")
+                val source = runCatching { open(candidate) }.getOrNull()
+                if (source == null) {
+                    InAppLogger.info(Tag, "$tag: can't be opened here")
+                    return@launch
                 }
-                if (ownDurationMs <= 0L) {
-                    InAppLogger.info(Tag, "$tag: the playing file's length isn't known yet, skipped")
-                    continue
-                }
-                // Fork fix: a copy's file only opens with its first picture, so its length was always
-                // "not known" before (every copy was skipped). Open it with a picture at the first
-                // moment to compare, then read the length.
-                var openError: String? = null
-                val lengthMs = source.durationMs() ?: run {
-                    runCatching { source.frameJpeg(own.first().first.frameMs.coerceAtLeast(0L), widthPx) }
+                sourcesLock.withLock { sources += source }
+                var won = false
+                try {
+                    // Open it now (link, index, length) while the comparison pictures may still be coming.
+                    var openError: String? = null
+                    val openWatch = launch(Dispatchers.Default) { delay(PerCopyLimitMs); source.cancel() }
+                    runCatching { source.frameJpeg(warmUpMs.coerceAtLeast(0L), widthPx) }
                         .onFailure { openError = it.message ?: it::class.simpleName }
-                    source.durationMs()
-                }
-                if (lengthMs == null) {
-                    InAppLogger.info(
-                        Tag,
-                        "$tag: couldn't read its length (${openError ?: "the file doesn't say"}), skipped " +
-                            "(${mark.elapsedNow().inWholeMilliseconds} ms)",
-                    )
-                    continue
-                }
-                val ratio = lengthMs.toDouble() / ownDurationMs
-                val scale = when {
-                    abs(lengthMs - ownDurationMs) <= allowedMs -> 1.0
-                    abs(ratio - 1.0 / PalSpeedRatio) <= PalRatioTolerance -> 1.0 / PalSpeedRatio
-                    abs(ratio - PalSpeedRatio) <= PalRatioTolerance -> PalSpeedRatio
-                    else -> {
-                        InAppLogger.info(
-                            Tag,
-                            "$tag: different length (${lengthMs / 1000} s against ${ownDurationMs / 1000} s, " +
-                                "allowed ±${allowedMs / 1000} s or a 25 fps copy), not the same cut",
-                        )
-                        continue
+                    val openTimedOut = !openWatch.isActive
+                    openWatch.cancel()
+                    if (openTimedOut) {
+                        InAppLogger.info(Tag, "$tag: didn't open within ${PerCopyLimitMs / 1000} s, skipped")
+                        return@launch
                     }
-                }
-                val speedNote = if (scale == 1.0) "" else
-                    " (a ${if (scale < 1.0) "faster 25 fps" else "slower"} copy: times scaled by ${(scale * 10000).toLong() / 10000.0})"
-                fun at(ownMs: Long, shiftMs: Long): Long = (ownMs * scale).toLong() + shiftMs
-                // Round 1: the same moment in both files.
-                val notes = mutableListOf<String>()
-                var matches = 0
-                var checked = 0
-                for ((check, ownSig) in own) {
-                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    val score = theirs(at(check.frameMs, 0L))?.let { correlation(ownSig, it) }
-                    if (score == null) {
-                        notes += "${check.second}s ?"
-                        continue
+                    val lengthMs = source.durationMs()
+                    if (lengthMs == null && openError != null) {
+                        InAppLogger.info(Tag, "$tag: couldn't be opened ($openError), skipped")
+                        return@launch
                     }
+                    val ownPictures = own.await() ?: return@launch
+                    val compareWatch = launch(Dispatchers.Default) { delay(PerCopyLimitMs); source.cancel() }
+                    val result = compare(tag, source, ownPictures, lengthMs, ownDurationMs, widthPx, mark)
+                    val compareTimedOut = !compareWatch.isActive
+                    compareWatch.cancel()
+                    if (result == null && compareTimedOut) {
+                        InAppLogger.info(Tag, "$tag: comparing took over ${PerCopyLimitMs / 1000} s, skipped")
+                    }
+                    if (result != null && found.complete(SeekPreviewCopyMatch(candidate, source, result.first, result.second))) {
+                        won = true
+                    }
+                } finally {
+                    if (!won) runCatching { source.close() }
+                }
+            }
+        }
+        val waiter = launch { jobs.joinAll(); found.complete(null) }
+        val match = found.await()
+        waiter.cancel()
+        jobs.forEach { it.cancel() }
+        // Copies still busy reading are told to stop, so this returns at once.
+        sourcesLock.withLock { sources.filter { it !== match?.source }.forEach { runCatching { it.cancel() } } }
+        own.cancel()
+        match
+    }
+
+    /**
+     * Fork: does [source] show the same scenes as the playing file? Tries no time difference and the
+     * whole length difference (3 matching moments, stopping as soon as they're found), then a ±10 s
+     * search around both. Returns (time difference ms, speed scale) or null.
+     */
+    private suspend fun compare(
+        tag: String,
+        source: SeekPreviewFrameSource,
+        own: List<Pair<SeekPreviewCheckPicture, DoubleArray>>,
+        lengthMs: Long?,
+        ownDurationMs: Long,
+        widthPx: Int,
+        mark: TimeSource.Monotonic.ValueTimeMark,
+    ): Pair<Long, Double>? {
+        fun theirs(atMs: Long): DoubleArray? {
+            val jpeg = runCatching {
+                source.exactFrameJpeg(atMs.coerceAtLeast(0L), widthPx) ?: source.frameJpeg(atMs.coerceAtLeast(0L), widthPx)
+            }.getOrNull() ?: return null
+            return signature(jpeg)
+        }
+        var scale = 1.0
+        val offsets = mutableListOf(0L)
+        val lengthNote: String
+        if (lengthMs != null && ownDurationMs > 0L) {
+            val ratio = lengthMs.toDouble() / ownDurationMs
+            if (abs(ratio - 1.0 / PalSpeedRatio) <= PalRatioTolerance) scale = 1.0 / PalSpeedRatio
+            if (abs(ratio - PalSpeedRatio) <= PalRatioTolerance) scale = PalSpeedRatio
+            val differenceMs = lengthMs - (ownDurationMs * scale).toLong()
+            if (abs(differenceMs) > MaxLengthDifferenceMs) {
+                InAppLogger.info(
+                    Tag,
+                    "$tag: length ${lengthMs / 1000} s against ${ownDurationMs / 1000} s: over ${MaxLengthDifferenceMs / 60_000} min apart, " +
+                        "a different version, skipped",
+                )
+                return null
+            }
+            if (abs(differenceMs) >= MinOffsetToTryMs) offsets += differenceMs
+            lengthNote = "length ${lengthMs / 1000} s against ${ownDurationMs / 1000} s" +
+                (if (scale != 1.0) " (a 25 fps copy: times scaled)" else "")
+        } else {
+            lengthNote = "length not known"
+        }
+        fun at(ownMs: Long, shiftMs: Long): Long = (ownMs * scale).toLong() + shiftMs
+        // Round 1: each time difference to try, the same moments; stop at 3 matches.
+        for (offset in offsets) {
+            var matches = 0
+            var checked = 0
+            val notes = mutableListOf<String>()
+            for ((index, pair) in own.withIndex()) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val (check, ownSig) = pair
+                val score = theirs(at(check.frameMs, offset))?.let { correlation(ownSig, it) }
+                if (score == null) {
+                    notes += "${check.second}s ?"
+                } else {
                     checked++
                     if (score >= SameScene) matches++
-                    notes += "${check.second}s@${formatMs(check.frameMs)} ${(score * 100).toInt()}%"
+                    notes += "${check.second}s ${(score * 100).toInt()}%"
                 }
-                InAppLogger.info(
-                    Tag,
-                    "$tag: length ${lengthMs / 1000} s$speedNote; same moment: match $matches of $checked, need $needed " +
-                        "(${notes.joinToString(", ")})",
-                )
-                if (matches >= needed) {
-                    keep = true
-                    InAppLogger.info(Tag, "$tag: same cut, no time difference -> using it for the seek bar (checked in ${mark.elapsedNow().inWholeMilliseconds} ms)")
-                    return SeekPreviewCopyMatch(candidate, source, 0L, scale)
-                }
-                // Round 2: maybe the copy starts a little earlier or later. Around the first picture:
-                // 1 s steps over ±10 s, then 250 ms steps around the best.
-                val (firstPic, firstSig) = own.first()
-                val best = findShift(firstPic.frameMs, firstSig, MaxShiftMs, ShiftStepMs, 0L, ::theirs, ::at)
-                val fine = if (best != null) {
-                    findShift(firstPic.frameMs, firstSig, FineShiftAroundMs, FineShiftStepMs, best.first, ::theirs, ::at) ?: best
-                } else null
-                InAppLogger.info(
-                    Tag,
-                    "$tag: time-difference search around ${firstPic.second}s (±${MaxShiftMs / 1000} s): " +
-                        (fine?.let { "best ${(it.second * 100).toInt()}% at ${if (it.first >= 0) "+" else ""}${it.first} ms" } ?: "nothing comparable"),
-                )
-                if (fine == null || fine.second < SameScene || fine.first == 0L) {
-                    InAppLogger.info(Tag, "$tag: not the same, skipped (${mark.elapsedNow().inWholeMilliseconds} ms)")
-                    continue
-                }
-                val bestShift = fine.first
-                var shiftedMatches = 1
-                val shiftedNotes = mutableListOf("${firstPic.second}s ${(fine.second * 100).toInt()}%")
-                for ((check, ownSig) in own.drop(1)) {
-                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                    val score = theirs(at(check.frameMs, bestShift))?.let { correlation(ownSig, it) } ?: continue
-                    if (score >= SameScene) shiftedMatches++
-                    shiftedNotes += "${check.second}s ${(score * 100).toInt()}%"
-                }
-                keep = shiftedMatches >= needed
-                InAppLogger.info(
-                    Tag,
-                    "$tag: with ${bestShift} ms difference: match $shiftedMatches of ${own.size}, need $needed (${shiftedNotes.joinToString(", ")}) -> " +
-                        (if (keep) "using it for the seek bar" else "not the same, skipped") +
-                        " (${mark.elapsedNow().inWholeMilliseconds} ms)",
-                )
-                if (keep) return SeekPreviewCopyMatch(candidate, source, bestShift, scale)
-            } finally {
-                if (!keep) runCatching { source.close() }
+                if (matches >= MatchesNeeded) break
+                if (matches + (own.size - index - 1) < MatchesNeeded) break
+            }
+            InAppLogger.info(
+                Tag,
+                "$tag: $lengthNote; ${offsetName(offset)}: match $matches of $checked, need $MatchesNeeded (${notes.joinToString(", ")})",
+            )
+            if (matches >= MatchesNeeded) {
+                InAppLogger.info(Tag, "$tag: same scenes -> using it for the seek bar (checked in ${mark.elapsedNow().inWholeMilliseconds} ms)")
+                return offset to scale
             }
         }
-        return null
+        // Round 2: a ±10 s search around each time difference with the first picture, then the others.
+        val (firstPic, firstSig) = own.first()
+        var best: Pair<Long, Double>? = null
+        for (offset in offsets) {
+            val coarse = findShift(firstPic.frameMs, firstSig, MaxShiftMs, ShiftStepMs, offset, ::theirs, ::at) ?: continue
+            if (best == null || coarse.second > best.second) best = coarse
+        }
+        val fine = best?.let { findShift(firstPic.frameMs, firstSig, FineShiftAroundMs, FineShiftStepMs, it.first, ::theirs, ::at) ?: it }
+        InAppLogger.info(
+            Tag,
+            "$tag: time-difference search around ${firstPic.second}s (±${MaxShiftMs / 1000} s around ${offsets.joinToString(" and ") { "${it / 1000} s" }}): " +
+                (fine?.let { "best ${(it.second * 100).toInt()}% at ${if (it.first >= 0) "+" else ""}${it.first} ms" } ?: "nothing comparable"),
+        )
+        if (fine == null || fine.second < SameScene || fine.first in offsets) {
+            InAppLogger.info(Tag, "$tag: not the same, skipped (${mark.elapsedNow().inWholeMilliseconds} ms)")
+            return null
+        }
+        val shift = fine.first
+        var matches = 1
+        val notes = mutableListOf("${firstPic.second}s ${(fine.second * 100).toInt()}%")
+        for ((check, ownSig) in own.drop(1)) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            val score = theirs(at(check.frameMs, shift))?.let { correlation(ownSig, it) } ?: continue
+            if (score >= SameScene) matches++
+            notes += "${check.second}s ${(score * 100).toInt()}%"
+            if (matches >= MatchesNeeded) break
+        }
+        val keep = matches >= MatchesNeeded
+        InAppLogger.info(
+            Tag,
+            "$tag: with $shift ms difference: match $matches, need $MatchesNeeded (${notes.joinToString(", ")}) -> " +
+                (if (keep) "using it for the seek bar" else "not the same, skipped") +
+                " (${mark.elapsedNow().inWholeMilliseconds} ms)",
+        )
+        return if (keep) shift to scale else null
+    }
+
+    private fun offsetName(offsetMs: Long): String = when {
+        offsetMs == 0L -> "same moments"
+        offsetMs > 0L -> "scenes ${offsetMs / 1000} s later (extra time at its start)"
+        else -> "scenes ${-offsetMs / 1000} s earlier (extra time at the playing file's start)"
     }
 
     /**

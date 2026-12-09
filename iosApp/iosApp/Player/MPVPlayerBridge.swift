@@ -649,7 +649,8 @@ final class MPVPlayerViewController: UIViewController {
             ? "the main processor (software decoding: heavy)"
             : "the video chip (\(decoder))"
         return "video \(width)x\(height) \(codec)" + (transfer.isEmpty ? "" : " \(transfer)") +
-            " decoded on \(decodedOn), \(fps) fps shown, \(dropped) frames dropped (\(decoderDropped) by the decoder)"
+            " decoded on \(decodedOn), \(fps) fps shown, \(dropped) frames dropped (\(decoderDropped) by the decoder), " +
+            forkRenderSettingsNote()
     }
     var currentSpeed: Float = 1.0
     var currentErrorMessage: String {
@@ -1052,6 +1053,8 @@ final class MPVPlayerViewController: UIViewController {
         checkError(mpv_initialize(mpv))
         isNightModeFilterAttached = false
         applyNightModeFilter()
+        // Fork: start in cooler video if the phone is already warm.
+        forkApplyCoolerVideo()
 
         mpv_observe_property(mpv, 0, "pause", MPV_FORMAT_FLAG)
         mpv_observe_property(mpv, 0, "paused-for-cache", MPV_FORMAT_FLAG)
@@ -1071,7 +1074,8 @@ final class MPVPlayerViewController: UIViewController {
 
     private static let demuxerMaxBytes = 64 * 1024 * 1024
 
-    private static let demuxerMaxBackBytes = 32 * 1024 * 1024
+    // Fork (9 Dec): 96 MB (was 32 MB, about 7-10 s of 4K) so jumping back up to ~30 s is instant.
+    private static let demuxerMaxBackBytes = 96 * 1024 * 1024
 
     private static let constrainedDemuxerMaxBytes = 32 * 1024 * 1024
 
@@ -1146,6 +1150,65 @@ final class MPVPlayerViewController: UIViewController {
                                                name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(willResignActive),
                                                name: UIApplication.willResignActiveNotification, object: nil)
+        // Fork: cooler video while the phone is warm.
+        NotificationCenter.default.addObserver(self, selector: #selector(forkThermalStateChanged),
+                                               name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+    }
+
+    // MARK: Fork: cooler video when warm
+
+    // While iOS says the phone is warm or hotter: HDR peak detection off (HDR10 and Dolby Vision files
+    // carry their own brightness data), the light way of shrinking 4K to the screen (what phones with
+    // little memory already use) and deband off. HDR itself stays on. Back to full quality when normal.
+    private var coolerVideoOn = false
+    private var coolerSaved: [String: String] = [:]
+
+    @objc private func forkThermalStateChanged() {
+        DispatchQueue.main.async { [weak self] in self?.forkApplyCoolerVideo() }
+    }
+
+    private func forkApplyCoolerVideo() {
+        guard mpv != nil else { return }
+        let state = ProcessInfo.processInfo.thermalState
+        let warm = state == .fair || state == .serious || state == .critical
+        guard warm != coolerVideoOn else { return }
+        coolerVideoOn = warm
+        let shrinkOptions = ["dscale", "linear-downscaling", "correct-downscaling"]
+        if warm {
+            if !MPVPlayerViewController.isMemoryConstrained {
+                for name in shrinkOptions {
+                    if let value = getString(name) { coolerSaved[name] = value }
+                }
+                setStringProperty("dscale", "bilinear")
+                setStringProperty("linear-downscaling", "no")
+                setStringProperty("correct-downscaling", "no")
+            }
+            setStringProperty("hdr-compute-peak", "no")
+            setStringProperty("deband", "no")
+            InAppLogBridge.shared.info(
+                tag: "Player/Energy",
+                message: "phone is warm: cooler video on (HDR peak detection off, lighter 4K shrinking, deband off; HDR stays on)"
+            )
+        } else {
+            for (name, value) in coolerSaved { setStringProperty(name, value) }
+            coolerSaved.removeAll()
+            let settings = lastVideoOutputSettings
+            setStringProperty("hdr-compute-peak", (settings?.hdrComputePeak ?? true) ? "yes" : "no")
+            setStringProperty("deband", (settings?.deband ?? false) ? "yes" : "no")
+            InAppLogBridge.shared.info(tag: "Player/Energy", message: "phone back to normal: full-quality video again")
+        }
+    }
+
+    /// Fork: the player settings that cost the most while playing, for the energy log.
+    func forkRenderSettingsNote() -> String {
+        guard mpv != nil else { return "" }
+        let peak = getString("hdr-compute-peak") ?? "?"
+        let deband = getString("deband") ?? "?"
+        let interpolation = getString("interpolation") ?? "?"
+        let shrink = getString("dscale") ?? "?"
+        let correct = getString("correct-downscaling") ?? "?"
+        return "player settings: HDR peak detection \(peak), deband \(deband), smooth motion \(interpolation), " +
+            "4K shrinking \(shrink) (correct \(correct))" + (coolerVideoOn ? ", cooler video ON (phone warm)" : "")
     }
 
     @objc private func willResignActive() {
@@ -1864,10 +1927,11 @@ final class MPVPlayerViewController: UIViewController {
         setStringProperty("hwdec", hardwareDecoder)
         setStringProperty("target-colorspace-hint", targetColorspaceHint ? "yes" : "no")
         setStringProperty("tone-mapping", toneMapping)
-        setStringProperty("hdr-compute-peak", hdrComputePeak ? "yes" : "no")
+        // Fork: "cooler video when warm" keeps these off while the phone is warm.
+        setStringProperty("hdr-compute-peak", (hdrComputePeak && !coolerVideoOn) ? "yes" : "no")
         setStringProperty("target-prim", targetPrimaries)
         setStringProperty("target-trc", targetTransfer)
-        setStringProperty("deband", deband ? "yes" : "no")
+        setStringProperty("deband", (deband && !coolerVideoOn) ? "yes" : "no")
         setStringProperty("interpolation", interpolation ? "yes" : "no")
         setVideoEqualizer("brightness", brightness)
         setVideoEqualizer("contrast", contrast)

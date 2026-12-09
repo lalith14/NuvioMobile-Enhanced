@@ -41,26 +41,31 @@ private const val Workers = 6
 private const val SlowPictureMs = 2_500L
 
 /** Fork: picture-makers for 4K / HDR files (each picture is far heavier: 2 while dragging or opening, 1 while watching), and before the size is known. */
-private const val HeavyVideoWorkers = 2
+private const val HeavyVideoWorkers = 3
 private const val UnknownVideoWorkers = 3
 
-/** Fork: picture-makers while pictures come from a light copy (each picture is light). */
-private const val CopyWorkers = 3
+/** Fork (9 Dec): 4K straight from the file while you just watch (3 while dragging or opening). */
+private const val WatchingHeavyWorkers = 2
+
+/** Fork (9 Dec): a link whose file name says 4K starts the light-copy check before the first picture. */
+private val LinkSays4K = Regex("(?i)(2160p|(?<![a-z0-9])4k(?![a-z0-9])|(?<![a-z])uhd(?![a-z]))")
+
+/** Fork: picture-makers while pictures come from a light copy (each picture is light: as many as 1080p). */
+private const val CopyWorkers = 6
 
 /**
  * Fork: while you're just watching (not dragging, not opening), at most one new picture every this
- * long: 4K about 30 a minute, a light copy or 1080p about 60 a minute (cooler phone, less battery).
+ * long (4K straight from the file only: about 60 a minute; 1080p and light copies go at full speed).
  */
-private const val WatchingHeavyGapMs = 2_000L
-private const val WatchingCopyGapMs = 1_000L
+private const val WatchingHeavyGapMs = 1_000L
 
 /** Fork: a picture-maker that failed 6 times in a row waits this long (doubling) and tries again, 4 rounds. */
 private const val WorkerRetryWaitMs = 15_000L
 private const val WorkerRetryRounds = 4
 
 /** Fork: once there's a picture every minute across the whole bar, fill the rest gently (1 for 4K/HDR). */
-private const val CoveredWorkers = 2
-private const val CoveredHeavyWorkers = 1
+private const val CoveredWorkers = 3
+private const val CoveredHeavyWorkers = 2
 private const val MaxDecodedInMemory = 30
 private const val WorkerGiveUpAfterFailures = 6
 private const val MaxTotalBytes = 1_500L * 1024 * 1024
@@ -255,6 +260,9 @@ internal class SeekPreviewFullSet(
     private var backoffUntilMs = 0L
     @Volatile
     private var rateLimited = false
+    /** Fork (9 Dec): the every-10-s pass across the film stops for good once the server refuses. */
+    private var tenSecondPassStopped = false
+    private var tenSecondPassLogged = false
     private var rateLimitHits = 0
     private var budgetHoldLogged = false
     private var settled = false
@@ -270,6 +278,9 @@ internal class SeekPreviewFullSet(
     /** Seconds with a picture on the phone. */
     val count: Int get() = available.size
 
+    /** Fork: true once the whole bar has a picture every minute (so a drag over gaps after that is a problem). */
+    val isCovered: Boolean get() = covered
+
     fun start(durationMs: Long, anchorMs: Long) {
         if (job != null || durationMs <= 0L) return
         durationS = (durationMs / 1000L).toInt()
@@ -284,6 +295,7 @@ internal class SeekPreviewFullSet(
         covered = sweep.isEmpty()
         writeMeta(durationS)
         started = TimeSource.Monotonic.markNow()
+        maybeStartCopySearch(null)
         InAppLogger.info(
             Tag,
             "set $setId: ${available.size} pictures already on the phone (${baseLine()}), " +
@@ -491,11 +503,10 @@ internal class SeekPreviewFullSet(
                 // opening screen go at full speed.
                 val gapMs = when {
                     isScrubbing() || SeekPreviewOpening.preparing -> 0L
-                    onCopy -> WatchingCopyGapMs
+                    // Fork (9 Dec): 1080p and light copies at full speed (seek-bar pictures use 3-7% of
+                    // one core); only 4K straight from the file keeps a gentle pace while you watch.
+                    onCopy -> 0L
                     heavyVideo == true -> WatchingHeavyGapMs
-                    // Fork: 1080p too (it made ~250 pictures in 30 s with 6 picture-makers while you
-                    // just watched, right before the phone got warm on 9 Dec). Dragging stays full speed.
-                    heavyVideo == false -> WatchingCopyGapMs
                     else -> 0L
                 }
                 if (gapMs > 0L) {
@@ -538,7 +549,15 @@ internal class SeekPreviewFullSet(
                     var next: Int? = null
                     while (next == null && queue.hasNext()) {
                         val candidate = queue.next()
-                        if (isWanted(candidate)) next = candidate
+                        if (!isWanted(candidate)) continue
+                        if (isTenSecondExtra(candidate)) {
+                            if (!tenSecondsEverywhereOk()) continue
+                            if (!tenSecondPassLogged) {
+                                tenSecondPassLogged = true
+                                InAppLogger.info(Tag, "every 30 s done: now every 10 s across the whole film (Wi-Fi, phone normal); ${baseLine()}")
+                            }
+                        }
+                        next = candidate
                     }
                     next?.also { inFlight += it }
                 }
@@ -642,6 +661,10 @@ internal class SeekPreviewFullSet(
                     if (isRateLimit(error.message)) {
                         rateLimitHits++
                         rateLimited = true
+                        if (!tenSecondPassStopped) {
+                            tenSecondPassStopped = true
+                            InAppLogger.info(Tag, "server said too many requests: no more every-10-s pictures across the film for this video (every 30 s and around you carry on)")
+                        }
                         val wait = minOf(RateLimitFirstWaitMs shl (rateLimitHits - 1).coerceAtMost(4), RateLimitMaxWaitMs)
                         backoffUntilMs = nowMs() + wait
                         SeekPreviewLog.problem(Tag, "the server refused (too many requests)")
@@ -862,9 +885,9 @@ internal class SeekPreviewFullSet(
         if (opening) reasons += "opening screen"
         // Fork: 4K/HDR straight from the file: 1 picture-maker while you just watch (2 while dragging
         // or opening), so building the bar doesn't warm the phone.
-        if (!copy && heavyVideo == true && !isScrubbing() && !opening && limit > 1) {
-            limit = 1
-            reasons += "watching 4K, 1 at a time"
+        if (!copy && heavyVideo == true && !isScrubbing() && !opening && limit > WatchingHeavyWorkers) {
+            limit = WatchingHeavyWorkers
+            reasons += "watching 4K, $WatchingHeavyWorkers at a time"
         }
         if (copySearching) reasons += "looking for a light copy"
         if (covered && !isScrubbing() && !opening) {
@@ -914,7 +937,10 @@ internal class SeekPreviewFullSet(
      */
     private fun maybeStartCopySearch(description: String?) {
         if (copySearchStarted || local) return
-        val width = description?.let { Regex("(\\d+)x(\\d+)").find(it)?.groupValues?.get(1)?.toIntOrNull() } ?: return
+        // Fork (9 Dec): when the link's file name says 4K, start as soon as the length is known (the
+        // copies open while the first pictures are made); otherwise after the first picture says 4K.
+        val width = description?.let { Regex("(\\d+)x(\\d+)").find(it)?.groupValues?.get(1)?.toIntOrNull() }
+            ?: if (description == null && durationS > 0 && LinkSays4K.containsMatchIn(url)) 3840 else return
         if (width <= 2000) return
         if (!SeekPreviewCopies.enabled) {
             InAppLogger.info(Tag, "4K film: lighter copy is switched off in settings")
@@ -937,12 +963,8 @@ internal class SeekPreviewFullSet(
         val finder = SeekPreviewCopies.finder ?: return false
         copySearching = true
         try {
-            val checks = waitForCheckPictures() ?: return false
-            InAppLogger.info(
-                Tag,
-                "$why: looking for a cached light copy (1080p, then 720p) comparing ${checks.size} exact moments " +
-                    "(${checks.joinToString { "${it.second}s=${it.frameMs} ms" }})",
-            )
+            // Fork (9 Dec): the copies are opened first (their links fetched) while the playing file's
+            // comparison pictures are still being made; before, nothing started until those were ready.
             val streams = runCatching { finder() }.getOrElse {
                 InAppLogger.warn(Tag, "source list failed: ${it.message}")
                 emptyList()
@@ -958,16 +980,26 @@ internal class SeekPreviewFullSet(
                 return false
             }
             val searchMark = TimeSource.Monotonic.markNow()
+            candidates.forEach { triedCopies += it.url.substringBefore('?') }
+            InAppLogger.info(Tag, "$why: checking ${candidates.size} cached light ${if (candidates.size == 1) "copy" else "copies"} at the same time (1080p, then 720p)")
             val match = SeekPreviewCopies.findMatch(
                 candidates = candidates,
                 ownDurationMs = durationS * 1000L,
-                checks = checks,
+                checks = {
+                    waitForCheckPictures()?.also { checks ->
+                        InAppLogger.info(
+                            Tag,
+                            "comparing with ${checks.size} exact moments of the playing file " +
+                                "(${checks.joinToString { "${it.second}s=${it.frameMs} ms" }}), ready after ${searchMark.elapsedNow().inWholeSeconds} s",
+                        )
+                    }
+                },
                 open = { candidate ->
-                    triedCopies += candidate.url.substringBefore('?')
                     // Opening, the length, up to 8 exact moments and a possible ±10 s search.
                     RequestBudget.add(OpenRequests + ChecksPerCopyRequests * 4)
                     openSeekPreviewFrameSource(candidate.url, candidate.headers)
                 },
+                warmUpMs = planAnchorS * 1000L,
                 widthPx = FullSetWidthPx,
             )
             if (match == null) {
@@ -1021,7 +1053,8 @@ internal class SeekPreviewFullSet(
         while (!closed) {
             val timed = synchronized(frameTimesLock) { HashMap(frameTimes).filterKeys { it !in fromCopy } }
             val inside = timed.keys.filter { it in from..to }.sorted()
-            if (inside.size >= 4) {
+            // Fork (9 Dec): 3 is enough (the opening's first pictures), so the copy check starts sooner.
+            if (inside.size >= 3) {
                 val count = minOf(8, inside.size)
                 val chosen = (0 until count).map { i -> inside[(i * (inside.size - 1)) / (count - 1)] }.distinct()
                 val pictures = chosen.mapNotNull { second ->
@@ -1286,8 +1319,22 @@ internal class SeekPreviewFullSet(
         add(grid.filter { it % 300 == 0 })
         add(grid.filter { it % 60 == 0 })
         add(grid.filter { it % BaseStepS == 0 })
+        // Fork (9 Dec): then every 10 s across the whole film (only while [tenSecondsEverywhereOk]).
+        add(grid)
         return ordered.toList()
     }
+
+    /**
+     * Fork (9 Dec): after a picture every 30 s, every 10 s across the whole film too, while it's cheap:
+     * Wi-Fi (or a file on the phone), a phone at normal temperature, and the server never said "too
+     * many requests" for this video (then only every 30 s, and every 10 s around you, carry on).
+     */
+    private fun tenSecondsEverywhereOk(): Boolean =
+        !tenSecondPassStopped && !rateLimited && seekPreviewThermalLevel() == 0 &&
+            (local || DownloadNetworkGuard.transportState.value)
+
+    private fun isTenSecondExtra(second: Int): Boolean =
+        second % BaseStepS != 0 && abs(second - planAnchorS) > FineAroundS
 
     private fun fullGrid(durationS: Int): List<Int> =
         (0..(durationS - 2).coerceAtLeast(0) step FullSetStepS).toList()

@@ -77,7 +77,7 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
     // chip work itself isn't processor time and isn't counted.
     private static let statsLock = NSLock()
     private static var cpuNanosTotal: UInt64 = 0
-    private static var chipNoteLogged = ""
+    private static var chipNotesLogged = Set<String>()
 
     /// Fork: total processor time (ns) used for seek-bar pictures since the app started.
     static func seekBarCpuNanos() -> UInt64 {
@@ -563,8 +563,7 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
         // Fork: once per video size for the whole app run (each picture-maker logged it before).
         let chipNote = "\(sourceWidth)x\(sourceHeight)->\(targetWidth)x\(targetHeight)"
         Self.statsLock.lock()
-        let firstForSize = Self.chipNoteLogged != chipNote
-        Self.chipNoteLogged = chipNote
+        let firstForSize = Self.chipNotesLogged.insert(chipNote).inserted
         Self.statsLock.unlock()
         if !chipShrinkLogged, firstForSize {
             chipShrinkLogged = true
