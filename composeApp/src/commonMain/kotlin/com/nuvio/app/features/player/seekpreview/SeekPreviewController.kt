@@ -180,6 +180,9 @@ internal class SeekPreviewController(
         return line
     }
 
+    /** Fork: the saved picture's second closest to [positionMs] (within a minute), or null. */
+    fun nearestSavedSecond(positionMs: Long): Int? = fullSet?.nearestSecond(positionMs)
+
     /** Fork: seek-bar pictures ready for the opening screen (null when there's no picture set). */
     fun openingStatus(anchorMs: Long): SeekPreviewOpeningStatus? = fullSet?.openingStatus(anchorMs)
 

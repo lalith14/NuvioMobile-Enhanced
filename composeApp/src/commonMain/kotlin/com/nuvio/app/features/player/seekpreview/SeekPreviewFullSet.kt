@@ -979,9 +979,21 @@ internal class SeekPreviewFullSet(
                 if (afterDrift) noNewPictures = true
                 return false
             }
+            // Fork (9 Dec): wait until the video is playing (not opening or buffering), so the copies'
+            // connections don't slow down the video's own start (all at once flooded TorBox).
+            val playWait = TimeSource.Monotonic.markNow()
+            while (!closed && (!settled || isBuffering() || SeekPreviewOpening.preparing) &&
+                playWait.elapsedNow().inWholeSeconds < 60
+            ) {
+                delay(500L)
+            }
+            if (closed) return false
             val searchMark = TimeSource.Monotonic.markNow()
             candidates.forEach { triedCopies += it.url.substringBefore('?') }
-            InAppLogger.info(Tag, "$why: checking ${candidates.size} cached light ${if (candidates.size == 1) "copy" else "copies"} at the same time (1080p, then 720p)")
+            InAppLogger.info(
+                Tag,
+                "$why: video playing, checking ${candidates.size} cached light ${if (candidates.size == 1) "copy" else "copies"}, 2 at a time (1080p, then 720p)",
+            )
             val match = SeekPreviewCopies.findMatch(
                 candidates = candidates,
                 ownDurationMs = durationS * 1000L,

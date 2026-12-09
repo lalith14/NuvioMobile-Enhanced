@@ -34,15 +34,24 @@ private const val Tag = "Player/SeekPreview/Copy"
 private const val MaxLengthDifferenceMs = 5 * 60_000L
 private const val MinOffsetToTryMs = 2_000L
 
-/** Fork: each copy gets this long to open, and again to compare (one stuck copy can't hold up the others). */
-private const val PerCopyLimitMs = 12_000L
+/**
+ * Fork: each copy gets this long to open (TorBox can take 7-8 s just to give the link), and again to
+ * compare, so one stuck copy can't hold up the others; 2 copies are checked at a time (4 at once
+ * while the video started slowed everything down on 9 Dec).
+ */
+private const val PerCopyLimitMs = 20_000L
+private const val CopiesAtOnce = 2
 
 /** How many copies are tried before giving up and staying on the playing file. */
 private const val MaxCopiesTried = 4
 
-/** Pictures compared per copy (up to 8), and how many must match (the check stops as soon as 3 do). */
+/**
+ * Pictures compared per copy (up to 8), and how many must match: 3 (the check stops as soon as 3 do),
+ * or 2 when only 3 could be compared, so one odd moment (a recap, a scene change) can't reject a copy.
+ */
 private const val ChecksPerCopy = 8
 private const val MatchesNeeded = 3
+private const val MatchesNeededFromThree = 2
 
 /** Fork: copy size per hour of video. Preferred range first, then the next; smaller or bigger copies are skipped. */
 private const val PreferredMinBytesPerHour = 300L * 1024 * 1024
@@ -188,7 +197,7 @@ internal object SeekPreviewCopies {
         warmUpMs: Long,
         widthPx: Int,
     ): SeekPreviewCopyMatch? = coroutineScope {
-        val dispatcher = Dispatchers.IO.limitedParallelism(MaxCopiesTried)
+        val dispatcher = Dispatchers.IO.limitedParallelism(CopiesAtOnce)
         val own = async {
             val pictures = checks() ?: return@async null
             val usable = pictures.take(ChecksPerCopy).mapNotNull { check -> signature(check.jpeg)?.let { check to it } }
@@ -300,7 +309,8 @@ internal object SeekPreviewCopies {
             lengthNote = "length not known"
         }
         fun at(ownMs: Long, shiftMs: Long): Long = (ownMs * scale).toLong() + shiftMs
-        // Round 1: each time difference to try, the same moments; stop at 3 matches.
+        val needed = if (own.size >= 4) MatchesNeeded else MatchesNeededFromThree
+        // Round 1: each time difference to try, the same moments; stop as soon as enough match.
         for (offset in offsets) {
             var matches = 0
             var checked = 0
@@ -316,14 +326,14 @@ internal object SeekPreviewCopies {
                     if (score >= SameScene) matches++
                     notes += "${check.second}s ${(score * 100).toInt()}%"
                 }
-                if (matches >= MatchesNeeded) break
-                if (matches + (own.size - index - 1) < MatchesNeeded) break
+                if (matches >= needed) break
+                if (matches + (own.size - index - 1) < needed) break
             }
             InAppLogger.info(
                 Tag,
-                "$tag: $lengthNote; ${offsetName(offset)}: match $matches of $checked, need $MatchesNeeded (${notes.joinToString(", ")})",
+                "$tag: $lengthNote; ${offsetName(offset)}: match $matches of $checked, need $needed (${notes.joinToString(", ")})",
             )
-            if (matches >= MatchesNeeded) {
+            if (matches >= needed) {
                 InAppLogger.info(Tag, "$tag: same scenes -> using it for the seek bar (checked in ${mark.elapsedNow().inWholeMilliseconds} ms)")
                 return offset to scale
             }
@@ -353,12 +363,12 @@ internal object SeekPreviewCopies {
             val score = theirs(at(check.frameMs, shift))?.let { correlation(ownSig, it) } ?: continue
             if (score >= SameScene) matches++
             notes += "${check.second}s ${(score * 100).toInt()}%"
-            if (matches >= MatchesNeeded) break
+            if (matches >= needed) break
         }
-        val keep = matches >= MatchesNeeded
+        val keep = matches >= needed
         InAppLogger.info(
             Tag,
-            "$tag: with $shift ms difference: match $matches, need $MatchesNeeded (${notes.joinToString(", ")}) -> " +
+            "$tag: with $shift ms difference: match $matches, need $needed (${notes.joinToString(", ")}) -> " +
                 (if (keep) "using it for the seek bar" else "not the same, skipped") +
                 " (${mark.elapsedNow().inWholeMilliseconds} ms)",
         )

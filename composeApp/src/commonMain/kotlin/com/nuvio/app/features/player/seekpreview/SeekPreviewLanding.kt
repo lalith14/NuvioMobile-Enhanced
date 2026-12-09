@@ -84,7 +84,10 @@ internal fun SeekPreviewLandingCover(
         exit = fadeOut(tween(220)),
         modifier = modifier,
     ) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
+        // Fork (9 Dec, owner): no full-screen cover any more. The 768 px seek-bar picture stretched over
+        // the screen looked low resolution and then "zoomed" when the real video came. The video's own
+        // frame stays until the new spot plays (and with a resting finger it is often already there).
+        if (ShowFullScreenCover) Box(Modifier.fillMaxSize().background(Color.Black)) {
             lastBitmap?.let { bitmap ->
                 // Fit: whole picture; Fill: stretched to the screen; Zoom: enlarged until the bars are
                 // gone. Same as the video, so taking the cover off doesn't zoom in or out.
@@ -104,8 +107,25 @@ internal fun SeekPreviewLandingCover(
 /** Fork: letting go lands straight on the picture you saw when it's at most this far from your finger. */
 private const val LandOnPictureWithinMs = 10_000L
 
-/** Fork: ...and only when its own frame is at most this far from the finger (it was once 7 s early). */
-private const val LandOnFrameWithinMs = 3_000L
+/**
+ * Fork: ...and only when its own frame is at most this far from the finger (it was once 7 s early).
+ * 5 s since 9 Dec: with a picture every 10 s the shown picture is almost always within 5 s, so the
+ * video starts on the very frame you saw (at 3 s it often landed 4 s later on a different shot).
+ */
+private const val LandOnFrameWithinMs = 5_000L
+
+/** Fork: the full-screen picture cover after letting go (off since 9 Dec, see [SeekPreviewLandingCover]). */
+private const val ShowFullScreenCover = false
+
+/**
+ * Fork: where to load ahead while the finger rests at [fingerMs]: the frame behind the closest saved
+ * picture when it's within 5 s (so letting go there starts at once on that frame), else null.
+ */
+internal fun SeekPreviewController.restLandingMs(fingerMs: Long): Long? {
+    val second = nearestSavedSecond(fingerMs) ?: return null
+    val frameMs = frameMsOf(second) ?: return null
+    return if (abs(frameMs - fingerMs) <= LandOnFrameWithinMs) frameMs else null
+}
 
 /**
  * Fork: where to land after letting go: the full picture (key frame) behind the picture you saw, so

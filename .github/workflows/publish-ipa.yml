@@ -53,8 +53,18 @@ jobs:
             exit 1
           fi
           artifacts="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/artifacts" --jq '[.artifacts[].name]')"
-          artifact="$(jq -r '[.[] | select(startswith("nuvio-test-Release-ipa-"))][0] // empty' <<<"${artifacts}")"
-          test_build=false
+          # Fork: builds name their channel ("nuvio-ch-test-..." / "nuvio-ch-main-..."): only a Release
+          # build with channel main replaces the normal app; everything else goes to Nuvio TEST.
+          artifact="$(jq -r '[.[] | select(startswith("nuvio-ch-"))][0] // empty' <<<"${artifacts}")"
+          test_build=true
+          if [[ "${artifact}" == nuvio-ch-main-Release-ipa-* ]]; then
+            test_build=false
+          fi
+          # Older runs (before channels): Release went to the normal app, Debug to Nuvio TEST.
+          if [[ -z "${artifact}" ]]; then
+            artifact="$(jq -r '[.[] | select(startswith("nuvio-test-Release-ipa-"))][0] // empty' <<<"${artifacts}")"
+            test_build=false
+          fi
           if [[ -z "${artifact}" ]]; then
             # A quick Debug build: published as a test build so a fix can be checked without
             # waiting for the ~2 hour Release build.
