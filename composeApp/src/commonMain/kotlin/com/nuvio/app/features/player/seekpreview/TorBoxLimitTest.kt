@@ -16,7 +16,7 @@ import kotlin.time.Clock
  * cap uses, so the number at the block is the one to set the cap from.
  */
 internal object TorBoxLimitTest {
-    private const val Tag = "TorBoxLimitTest"
+    private const val Tag = "Player/TorBoxLimitTest"
     private val lock = SynchronizedObject()
     private var blockedAtMs = 0L
     private var videoWaitMs = 0L

@@ -7,7 +7,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -100,9 +106,32 @@ internal fun SeekPreviewLandingCover(
             }
             // No loading circle of its own: the play button already shows one while the video loads
             // (two circles looked like it was loading twice).
+        } else {
+            // Fork (11 Dec, owner): the small preview picture stays in the middle until the video has
+            // got there, so the old scene isn't left on screen with the loading circle (it looked like
+            // the preview didn't match). Same size as the seek-bar preview: no blur, no zoom.
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                lastBitmap?.let { bitmap ->
+                    val ratio = (bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1)).coerceIn(1f, 2.4f)
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(width = LandingBoxWidth, height = LandingBoxWidth / ratio)
+                            .shadow(14.dp, LandingBoxShape, clip = false)
+                            .clip(LandingBoxShape)
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), LandingBoxShape),
+                    )
+                }
+            }
         }
     }
 }
+
+/** Fork (11 Dec): the small picture after letting go, the size of the seek-bar preview. */
+private val LandingBoxWidth = 256.dp
+private val LandingBoxShape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
 
 /** Fork: letting go lands straight on the picture you saw when it's at most this far from your finger. */
 private const val LandOnPictureWithinMs = 10_000L
@@ -111,15 +140,17 @@ private const val LandOnPictureWithinMs = 10_000L
  * Fork: ...and only when its own frame is at most this far from the finger (it was once 7 s early).
  * 5 s since 9 Dec: with a picture every 10 s the shown picture is almost always within 5 s, so the
  * video starts on the very frame you saw (at 3 s it often landed 4 s later on a different shot).
+ * 10 s since 11 Dec (owner): with fewer pictures (warm phone) the shown picture was 5-18 s away and
+ * the video opened on a different shot than the preview; now it lands on the picture you saw.
  */
-private const val LandOnFrameWithinMs = 5_000L
+private const val LandOnFrameWithinMs = 10_000L
 
 /** Fork: the full-screen picture cover after letting go (off since 9 Dec, see [SeekPreviewLandingCover]). */
 private const val ShowFullScreenCover = false
 
 /**
  * Fork: where to load ahead while the finger rests at [fingerMs]: the frame behind the closest saved
- * picture when it's within 5 s (so letting go there starts at once on that frame), else null.
+ * picture when it's within 10 s (so letting go there starts at once on that frame), else null.
  */
 internal fun SeekPreviewController.restLandingMs(fingerMs: Long): Long? {
     val second = nearestSavedSecond(fingerMs) ?: return null

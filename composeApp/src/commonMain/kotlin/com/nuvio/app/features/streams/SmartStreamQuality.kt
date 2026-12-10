@@ -52,6 +52,14 @@ internal data class SmartStreamInfo(
     val languages: SmartStreamLanguages = SmartStreamLanguages(emptySet(), multiAudio = false),
     // Fork: Dolby Vision with an HDR10 picture underneath (profile 8, "DV HDR10"); without it, usually profile 5.
     val dolbyVisionWithHdr10: Boolean = false,
+    /** Fork (11 Dec): why this release is junk (sinks to the bottom), e.g. "AI-processed"; null when it isn't. */
+    val junkReason: String? = null,
+    /** Fork (11 Dec): YTS/YIFY small encodes (stricter size check). */
+    val smallEncodeGroup: Boolean = false,
+    /** Fork (11 Dec): IMAX / expanded picture. */
+    val imax: Boolean = false,
+    /** Fork (11 Dec): 50/60 fps film (usually made smoother by software). */
+    val highFrameRate: Boolean = false,
 ) {
     fun summary(instantLabel: String?): String = listOfNotNull(
         resolution?.label,
@@ -78,6 +86,7 @@ internal object SmartStreamQuality {
     private const val E = "(?![a-z0-9])"
 
     private val res4k = Regex("${B}(2160p|4k|uhd|3840x2160)$E")
+    private val res4kStated = Regex("${B}(2160p|3840x2160)$E")
     private val res1080 = Regex("${B}(1080p|1080i|fhd|1920x1080)$E")
     private val res720 = Regex("${B}(720p|1280x720)$E")
     private val resSd = Regex("${B}(480p|576p|360p|sd|dvdrip|dvd)$E")
@@ -104,6 +113,17 @@ internal object SmartStreamQuality {
     private val webrip = Regex("${B}(webrip|web rip)$E")
     private val hdtv = Regex("${B}(hdtv|pdtv|dsr)$E")
     private val lowQuality = Regex("${B}(cam|camrip|hdcam|hdts|telesync|hdtc|telecine|scr|screener|dvdscr|r5)$E")
+
+    // Fork (11 Dec): junk seen in real lists (Spider-Man: Brand New Day, 272 streams).
+    private val aiProcessed = Regex("${B}(ai|rife|interpolated|interpolation|svp|upscaled|upscale|upscaling|ai upscale)$E")
+    private val fakeHdrWords = Regex("${B}(sdr to hdr|sdr2hdr|fake hdr|converted hdr|hdr converted|hdr conversion)$E")
+    private val hlgWord = Regex("${B}hlg$E")
+    private val sdrWord = Regex("${B}sdr$E")
+    private val threeD = Regex("${B}(3d|hsbs|half sbs|h sbs|half ou)$E")
+    private val sampleWord = Regex("${B}(sample|trailer)$E")
+    private val smallEncoders = Regex("${B}(yts|yify|yts mx|yts lt|yts am)$E")
+    private val imaxWord = Regex("${B}imax$E")
+    private val highFps = Regex("${B}(50fps|60fps|100fps|120fps|50 fps|60 fps)$E")
 
     private val instantMarkers = Regex("(\\+]|⚡|${B}(instant|cached)$E)")
     private val notInstantMarkers = Regex("(⬇|⏳|${B}(download|uncached|not cached)$E)")
@@ -149,6 +169,7 @@ internal object SmartStreamQuality {
         }.joinToString(" ").lowercase()
         val text = raw.replace(separators, " ")
         val parsed = stream.clientResolve?.stream?.raw?.parsed
+        val junk = junkReason(text)
 
         return SmartStreamInfo(
             resolution = readResolution(text, parsed?.resolution),
@@ -158,11 +179,32 @@ internal object SmartStreamQuality {
             source = readSource(text, parsed?.quality),
             sizeBytes = stream.behaviorHints.videoSize?.takeIf { it > 0 } ?: readSize(raw),
             instant = readInstant(stream, raw),
-            isLowQuality = lowQuality.containsMatchIn(text) && !webdl.containsMatchIn(text) && !bluray.containsMatchIn(text),
+            isLowQuality = junk != null,
             languages = SmartLanguageReader.read(raw, text, parsed?.languages.orEmpty()),
             dolbyVisionWithHdr10 = hasHdr10Underneath(text, parsed?.hdr.orEmpty()),
+            junkReason = junk,
+            smallEncodeGroup = smallEncoders.containsMatchIn(text),
+            imax = imaxWord.containsMatchIn(text),
+            highFrameRate = highFps.containsMatchIn(text),
         )
     }
+
+    /**
+     * Fork (11 Dec): why a release is junk, or null. Camera copies (as before), AI-processed files (AI
+     * dubs, AI upscales, RIFE frame interpolation), HDR made from an SDR film ("HLG HDR SDR": too bright
+     * and yellowish), 3D, samples and trailers.
+     */
+    private fun junkReason(text: String): String? = when {
+        lowQuality.containsMatchIn(text) && !webdl.containsMatchIn(text) && !bluray.containsMatchIn(text) -> "camera copy"
+        aiProcessed.containsMatchIn(text) -> "AI-processed"
+        fakeHdrWords.containsMatchIn(text) || (hlgWord.containsMatchIn(text) && sdrWord.containsMatchIn(text)) -> "HDR made from SDR"
+        threeD.containsMatchIn(text) -> "3D"
+        sampleWord.containsMatchIn(text) -> "sample or trailer"
+        else -> null
+    }
+
+    /** Fork (11 Dec): a release whose name says its HDR was made from SDR (the player shows it too bright/yellow). */
+    fun looksLikeFakeHdr(stream: StreamItem): Boolean = cached(stream).junkReason == "HDR made from SDR"
 
     // Fork: "DV" together with "HDR"/"HDR10"/"HDR10+" in the name.
     private fun hasHdr10Underneath(text: String, parsed: List<String>): Boolean {
@@ -173,8 +215,13 @@ internal object SmartStreamQuality {
     private fun readResolution(text: String, parsed: String?): SmartResolution? {
         val p = parsed?.lowercase().orEmpty()
         return when {
-            res4k.containsMatchIn(p) || res4k.containsMatchIn(text) -> SmartResolution.UHD4K
-            res1080.containsMatchIn(p) || res1080.containsMatchIn(text) -> SmartResolution.FHD1080
+            // Fork (11 Dec): the addon's own reading first; then a stated "2160p" over a stated "1080p" over
+            // the words "4K"/"UHD" ("UHD BDRip 1080p" is a 1080p file made from the 4K disc).
+            p.isNotBlank() && res4k.containsMatchIn(p) -> SmartResolution.UHD4K
+            p.isNotBlank() && res1080.containsMatchIn(p) -> SmartResolution.FHD1080
+            res4kStated.containsMatchIn(text) -> SmartResolution.UHD4K
+            res1080.containsMatchIn(text) -> SmartResolution.FHD1080
+            res4k.containsMatchIn(text) -> SmartResolution.UHD4K
             res720.containsMatchIn(p) || res720.containsMatchIn(text) -> SmartResolution.HD720
             resSd.containsMatchIn(p) || resSd.containsMatchIn(text) -> SmartResolution.SD
             else -> null
@@ -183,6 +230,8 @@ internal object SmartStreamQuality {
 
     private fun readHdr(text: String, parsed: List<String>): SmartHdr? {
         val all = (parsed.joinToString(" ").lowercase() + " " + text)
+        // Fork (11 Dec): "SDR" in the name means SDR, whatever else it says ("[HLG HDR SDR]", "[10Bit SDR]").
+        if (sdrWord.containsMatchIn(text) && !dolbyVision.containsMatchIn(text)) return null
         return when {
             dolbyVision.containsMatchIn(all) -> SmartHdr.DOLBY_VISION
             hdr10Plus.containsMatchIn(all) -> SmartHdr.HDR10_PLUS

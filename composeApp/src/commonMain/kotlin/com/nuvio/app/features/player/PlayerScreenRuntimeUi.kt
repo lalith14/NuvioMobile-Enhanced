@@ -197,6 +197,16 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
                 "audio=${!resolvingAudioUrl.isNullOrBlank()} torrent=${!resolvingTorrentInfoHash.isNullOrBlank()} " +
                 "requestHeaders=${InAppLogger.headerKeys(resolvingHeaders)}",
         )
+        // Fork (11 Dec): warn when the release's name says its HDR was made from an SDR film ("HLG HDR SDR"):
+        // the player follows the file's HDR labels, so it looks too bright and yellowish.
+        activeStream?.let { stream ->
+            if (runCatching { com.nuvio.app.features.streams.SmartStreamQuality.looksLikeFakeHdr(stream) }.getOrDefault(false)) {
+                InAppLogger.warn(
+                    "Player/Colour",
+                    "this release's HDR was made from an SDR film (its name says HLG/HDR and SDR): colours may look too bright or yellowish",
+                )
+            }
+        }
 
         if (shouldInspectHls) {
             val resolved = runCatching {
@@ -624,11 +634,14 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
             if (snapshot.isLoading) sawLoading = true
             val reason = landing.doneReason(snapshot.positionMs, snapshot.isPlaying, snapshot.isLoading, sawLoading)
             if (reason != null) {
+                // Fork (11 Dec): how far the video is from the moment of the picture you saw (0 s = it matches).
+                val pictureFrameMs = seekPreview?.frameMsOf((landing.pictureMs / 1000L).toInt())
                 InAppLogger.info(
                     "Player/SeekPreview",
-                    "video at the new spot ${landing.started.elapsedNow().inWholeMilliseconds} ms after letting go, at " +
-                        "${snapshot.positionMs / 1000}s (asked ${landing.targetMs / 1000}s): $reason" +
-                        if (sawLoading) ", stream was loading" else "",
+                    "video at the new spot ${landing.started.elapsedNow().inWholeMilliseconds} ms after letting go " +
+                        "(small picture shown meanwhile), at ${snapshot.positionMs / 1000.0}s (asked ${landing.targetMs / 1000.0}s): $reason" +
+                        (if (sawLoading) ", stream was loading" else "") +
+                        (pictureFrameMs?.let { "; the picture you saw is from ${it / 1000.0}s, ${kotlin.math.abs(snapshot.positionMs - it) / 100 / 10.0} s from where the video is" } ?: ""),
                 )
                 break
             }
@@ -930,8 +943,9 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
                     seekLanding = seekPreview?.landingFor(targetMs).also { landing ->
                         InAppLogger.info(
                             "Player/SeekPreview",
-                            "let go at ${targetMs / 1000}s: " + (if (landing != null) {
-                                "picture at ${landing.pictureMs / 1000}s"
+                            "let go at ${targetMs / 1000.0}s: " + (if (landing != null) {
+                                "picture at ${landing.pictureMs / 1000}s" +
+                                    (seekPreview?.frameMsOf((landing.pictureMs / 1000L).toInt())?.let { " (its own moment ${it / 1000.0}s)" } ?: "")
                             } else {
                                 "no picture close"
                             }) + "; that spot is " + if (alreadyLoaded) "already loaded" else "not loaded yet",

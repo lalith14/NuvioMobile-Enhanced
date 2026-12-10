@@ -18,7 +18,7 @@ internal object SmartLanguageReader {
         add("en", "eng", "english")
         add("it", "ita", "italian", "italiano")
         add("es", "spa", "spanish", "espanol", "español", "castellano", "latino")
-        add("fr", "fre", "fra", "french", "francais", "français", "vff", "vfq", "truefrench")
+        add("fr", "fre", "fra", "french", "francais", "français", "vff", "vfq", "vf2", "vfi", "truefrench")
         add("de", "ger", "deu", "german", "deutsch")
         add("pt", "por", "portuguese", "portugues", "português", "dublado")
         add("id", "ind", "indonesian", "indonesia")
@@ -30,7 +30,7 @@ internal object SmartLanguageReader {
         add("ar", "ara", "arabic")
         add("tr", "tur", "turkish")
         add("nl", "dut", "nld", "dutch")
-        add("pl", "pol", "polish")
+        add("pl", "pol", "polish", "lektor")
         add("sv", "swe", "swedish")
         add("th", "tha", "thai")
         add("vi", "vie", "vietnamese")
@@ -46,9 +46,12 @@ internal object SmartLanguageReader {
         add("mr", "marathi")
         add("pa", "punjabi")
         add("gu", "gujarati")
-        add("uk", "ukr", "ukrainian")
+        add("uk", "ukr", "ukrainian", "2xukr")
+        add("sk", "slk", "slo", "slovak")
+        add("zh", "chs", "cht")
+        add("no", "nordic")
         add("he", "heb", "hebrew")
-        add("cs", "cze", "ces", "czech")
+        add("cs", "cze", "ces", "czech", "cz")
         add("hu", "hun", "hungarian")
         add("el", "gre", "ell", "greek")
         add("da", "dan", "danish")
@@ -79,9 +82,28 @@ internal object SmartLanguageReader {
         // Fork: "+" and "&" join languages too ("Tam+Hin+Tel+Mal+Kan").
         val tokens = text.split(' ', '+', '&').filter { it.isNotBlank() }
         tokens.forEach { token -> tokenCodes[token]?.let(codes::add) }
+        // Fork (11 Dec): lists of short codes ("SK,CZ,EN", "IT+EN+FR+DE", "ITA-ENG", "HUN.ENG"): read
+        // only when 2+ language codes stand next to each other, so single words ("It", "De") don't count.
+        languageList.findAll(raw).forEach { match ->
+            val run = mutableListOf<String>()
+            fun flush() {
+                if (run.size >= 2) run.forEach { part -> (tokenCodes[part] ?: part.takeIf { it in listCodes })?.let(codes::add) }
+                run.clear()
+            }
+            match.value.split('+', '/', ',', '&', '.', '-').forEach { part ->
+                if (part in listCodes || part in tokenCodes) run += part else flush()
+            }
+            flush()
+        }
         val multi = tokens.any { it in multiTokens }
         return SmartStreamLanguages(codes = codes, multiAudio = multi)
     }
+
+    private val languageList = Regex("(?<![a-z0-9])[a-z]{2,3}(?:[+/,&.\\-][a-z]{2,3})+(?![a-z0-9])")
+    private val listCodes = setOf(
+        "en", "it", "fr", "de", "es", "pt", "ru", "uk", "pl", "cs", "sk", "hu", "ro", "nl", "sv", "da", "no", "fi",
+        "tr", "el", "he", "ar", "hi", "ta", "te", "ml", "kn", "bn", "ja", "ko", "zh", "th", "vi", "id", "ms",
+    )
 
     fun preferredLanguages(originalLanguage: String? = null): List<String> {
         val settings = PlayerSettingsRepository.uiState.value
@@ -113,23 +135,43 @@ internal object SmartLanguageReader {
 }
 
 /**
- * Fork: the original language of the title whose streams are being sorted. Set when streams load
- * (and kept for the player's fallback and next-episode picks of the same title); read each sort,
- * because the title's details may arrive after the streams.
+ * Fork: the title whose streams are being sorted: its original language and running time (for
+ * episodes the episode's own, else the show's). Set when streams load (and kept for the player's
+ * fallback and next-episode picks of the same title); read each sort, because the title's details may
+ * arrive after the streams.
  */
 internal object SmartTitleLanguage {
     private var type: String? = null
     private var metaId: String? = null
+    private var season: Int? = null
+    private var episode: Int? = null
 
-    fun set(type: String, metaId: String) {
+    fun set(type: String, metaId: String, season: Int? = null, episode: Int? = null) {
         this.type = type
         this.metaId = metaId
+        this.season = season
+        this.episode = episode
     }
 
-    fun current(): String? {
+    private fun meta(): com.nuvio.app.features.details.MetaDetails? {
         val t = type ?: return null
         val id = metaId ?: return null
-        return runCatching { MetaDetailsRepository.peek(t, id)?.language }.getOrNull()
-            ?.let(SmartLanguageReader::codeOf)
+        return runCatching { MetaDetailsRepository.peek(t, id) }.getOrNull()
+    }
+
+    fun current(): String? = meta()?.language?.let(SmartLanguageReader::codeOf)
+
+    /** Running time in seconds, or null when the details don't say. */
+    fun runtimeSeconds(): Int? {
+        val meta = meta() ?: return null
+        val s = season
+        val e = episode
+        val episodeMinutes = if (s != null && e != null) {
+            meta.videos.firstOrNull { it.season == s && it.episode == e }?.runtime
+        } else {
+            null
+        }
+        val minutes = episodeMinutes ?: com.nuvio.app.features.details.parseRuntimeMinutes(meta.runtime)
+        return minutes?.takeIf { it in 5..600 }?.times(60)
     }
 }
