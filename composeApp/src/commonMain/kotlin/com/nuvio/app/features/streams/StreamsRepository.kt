@@ -122,6 +122,8 @@ object StreamsRepository {
         _uiState.value = StreamsUiState(requestToken = requestToken)
 
         PlayerSettingsRepository.ensureLoaded()
+        // Fork: sorting reads this title's original language.
+        SmartTitleLanguage.set(type, parentMetaId?.takeIf { it.isNotBlank() } ?: videoId.substringBefore(':'))
         val playerSettings = PlayerSettingsRepository.uiState.value
         val debridSettings = DebridSettingsRepository.snapshot()
         val streamBadgeRules = StreamBadgeSettingsRepository.snapshot()

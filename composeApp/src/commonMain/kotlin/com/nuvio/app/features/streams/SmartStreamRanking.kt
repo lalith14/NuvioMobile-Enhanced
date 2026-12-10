@@ -1,5 +1,6 @@
 package com.nuvio.app.features.streams
 
+import com.nuvio.app.core.logging.InAppLogger
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlin.math.log2
@@ -53,6 +54,9 @@ internal data class SmartTarget(
     val sweetHighMbps: Double,
     val saveData: Boolean,
     val languages: List<String> = emptyList(),
+    /** Fork: the second audio language picked in settings, and the title's original language. */
+    val secondChoice: String? = null,
+    val originalLanguage: String? = null,
 )
 
 internal object SmartStreamRanking {
@@ -65,6 +69,7 @@ internal object SmartStreamRanking {
 
     internal fun target(device: SmartDeviceProfile, settings: SmartStreamSettings): SmartTarget {
         val saveData = !device.onWifi && settings.mobileData == SmartMobileData.SAVE_DATA
+        val original = SmartTitleLanguage.current()
         val lines = when (settings.resolutionLimit) {
             SmartResolutionLimit.AUTO -> {
                 val capable = if (device.memoryTier == SmartMemoryTier.AMPLE) device.maxComfortableLines else 1080
@@ -93,7 +98,9 @@ internal object SmartStreamRanking {
             sweetLowMbps = low,
             sweetHighMbps = high,
             saveData = saveData,
-            languages = runCatching { SmartLanguageReader.preferredLanguages() }.getOrDefault(emptyList()),
+            languages = runCatching { SmartLanguageReader.preferredLanguages(original) }.getOrDefault(emptyList()),
+            secondChoice = runCatching { SmartLanguageReader.chosenSecondLanguage() }.getOrNull(),
+            originalLanguage = original,
         )
     }
 
@@ -173,7 +180,7 @@ internal object SmartStreamRanking {
         // DTS and Dolby Digital Plus all play as the same mix (and addons mislabel them, e.g.
         // "TRUE WEB-DL" read as TrueHD). The Audio filter still works.
 
-        score += languageScore(info.languages, target.languages)
+        score += languageScore(info.languages, target)
 
         if (info.isLowQuality) score -= 100.0
         return score
@@ -231,19 +238,48 @@ internal object SmartStreamRanking {
         else -> 2
     }
 
-    internal fun languageScore(languages: SmartStreamLanguages, preferred: List<String>): Double {
-        val primary = preferred.firstOrNull() ?: return 0.0
-        val secondary = preferred.drop(1).toSet()
-        val codes = if (primary == "en" && languages.codes.isEmpty() && !languages.multiAudio) setOf("en") else languages.codes
-        // Fork: a release that also carries languages the user didn't choose (e.g. EN/IT for an
-        // English user) loses a few points, so a single-language release wins when quality is similar.
+    /**
+     * Fork: language points. Your languages count in order: the first 30, the second language you
+     * picked in settings 22, any other iPhone language 12 (they used to all count the same, so
+     * Malayalam from the iPhone's list tied with the chosen Tamil). A release with no language
+     * written counts as the title's original language (English only when that's unknown and English
+     * is first), 2 points less than a labelled one. When none of your languages is there, the
+     * original language (4) beats dubs (-25). Releases that also carry languages you didn't choose
+     * lose 8, so a single-language release wins when quality is similar.
+     */
+    internal fun languageScore(languages: SmartStreamLanguages, target: SmartTarget): Double =
+        languageParts(languages, target).first
+
+    /** Fork: the points and a short reason, for the Streams/Sort log. */
+    internal fun languageParts(languages: SmartStreamLanguages, target: SmartTarget): Pair<Double, String> {
+        val preferred = target.languages
+        val primary = preferred.firstOrNull()
+        val original = target.originalLanguage
+        var assumed = false
+        val codes = when {
+            languages.codes.isNotEmpty() || languages.multiAudio -> languages.codes
+            original != null -> { assumed = true; setOf(original) }
+            primary == "en" -> { assumed = true; setOf("en") }
+            else -> emptySet()
+        }
+        fun weight(code: String): Double? = when {
+            code == primary -> 30.0
+            code == target.secondChoice -> 22.0
+            code in preferred -> 12.0
+            else -> null
+        }
+        val best = codes.mapNotNull { code -> weight(code)?.let { code to it } }.maxByOrNull { it.second }
         val extra = if (codes.any { it !in preferred }) 8.0 else 0.0
+        val label = (if (assumed) "none written=" else "") + codes.joinToString("+").ifEmpty { if (languages.multiAudio) "multi" else "none" }
         return when {
-            primary in codes -> 30.0 - extra
-            codes.any { it in secondary } -> 20.0 - extra
-            languages.multiAudio && codes.isEmpty() -> 8.0
-            codes.isNotEmpty() -> -25.0
-            else -> 0.0
+            best != null -> {
+                val unlabelled = if (assumed && best.first != primary) 2.0 else 0.0
+                (best.second - extra - unlabelled) to label
+            }
+            languages.multiAudio && codes.isEmpty() -> 8.0 to label
+            original != null && original in codes -> (4.0 - extra) to label
+            codes.isNotEmpty() && primary != null -> -25.0 to label
+            else -> 0.0 to label
         }
     }
 
@@ -347,7 +383,7 @@ internal object SmartStreamRanking {
                 val info = infoOf(stream)
                 SmartRankedStream(stream, info, score(info, device, target, runtime), index)
             }
-            sorted(ranked, settings.sortMode).map { it.stream }
+            sorted(ranked, settings.sortMode).also { if (!allState.isAnyLoading) logSort(it, target) }.map { it.stream }
         }
 
         return SmartStreamsResult(
@@ -358,5 +394,25 @@ internal object SmartStreamRanking {
             totalCount = total,
             emptyBecauseOfFilters = total > 0 && shown == 0,
         )
+    }
+
+    private var lastSortLog: String? = null
+
+    /** Fork: one line when the order's top 3 changes: your languages, the title's language, and why they won. */
+    private fun logSort(sorted: List<SmartRankedStream>, target: SmartTarget) {
+        val top = sorted.take(3)
+        if (top.isEmpty()) return
+        val parts = top.mapIndexed { i, r ->
+            val (lang, langLabel) = languageParts(r.info.languages, target)
+            val name = (r.stream.description ?: r.stream.title ?: r.stream.name).orEmpty()
+                .lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim().take(55)
+            "${i + 1}) ${r.score.toInt()} pts (language ${lang.toInt()} $langLabel) $name"
+        }
+        val line = "languages ${target.languages.joinToString(",").ifEmpty { "none" }}" +
+            " (second choice ${target.secondChoice ?: "none"}), title's language ${target.originalLanguage ?: "unknown"}; " +
+            parts.joinToString("; ")
+        if (line == lastSortLog) return
+        lastSortLog = line
+        InAppLogger.info("Streams/Sort", line)
     }
 }

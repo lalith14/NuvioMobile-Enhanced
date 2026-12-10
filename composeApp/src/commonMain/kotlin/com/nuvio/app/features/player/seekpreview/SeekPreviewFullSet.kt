@@ -151,6 +151,15 @@ private const val RateLimitFirstWaitMs = 2_000L
 private const val RateLimitMaxWaitMs = 30_000L
 
 /**
+ * Fork (11 Dec): the every-10-s pass across the film goes at most 1 picture a second (60 a minute)
+ * and waits while the seek bar has used more than this many requests in 5 minutes, so it can't use
+ * up the room under the cap (it did: 6 picture-makers hit 650 and a drag waited 133 s).
+ */
+private const val TenSecondGapMs = 1_000L
+private const val TenSecondPauseAt = 450
+private const val TenSecondGapReason = "1 picture a second"
+
+/**
  * Fork: the movie's seek-bar pictures, made in the background (Netflix-style) and kept on the
  * phone as long as the app remembers the link for this movie/episode ("Reuse last link").
  *
@@ -266,6 +275,11 @@ internal class SeekPreviewFullSet(
     /** Fork (9 Dec): the every-10-s pass across the film stops for good once the server refuses. */
     private var tenSecondPassStopped = false
     private var tenSecondPassLogged = false
+    /** Fork (11 Dec): a 10-s picture taken off the queue while the pace said wait; tried first next time. */
+    @Volatile
+    private var heldTenSecond: Int? = null
+    private var lastTenSecondStartMs = 0L
+    private var tenSecondPaceLogged = false
     private var rateLimitHits = 0
     private var budgetHoldLogged = false
     private var settled = false
@@ -309,6 +323,23 @@ internal class SeekPreviewFullSet(
         )
         aliveWorkers = Workers
         job = scope.launch {
+            if (TorBoxLimitTest.active) {
+                TorBoxLimitTest.started(RequestBudget.windows())
+                launch {
+                    var lastLineMs = 0L
+                    var lastLineCount = -1
+                    while (isActive) {
+                        delay(1_000L)
+                        TorBoxLimitTest.tick(isBuffering(), 1_000L)
+                        val count = RequestBudget.count()
+                        if (nowMs() - lastLineMs >= 30_000L && count != lastLineCount) {
+                            lastLineMs = nowMs()
+                            lastLineCount = count
+                            TorBoxLimitTest.line(RequestBudget.windows())
+                        }
+                    }
+                }
+            }
             repeat(Workers) { index ->
                 launch {
                     val wait = (index / 2) * WorkerStartStaggerMs
@@ -549,13 +580,29 @@ internal class SeekPreviewFullSet(
                     if (wanted >= 0 && wanted != planAnchorS) {
                         planAnchorS = wanted
                         queue = plan(durationS, wanted, finger = wantedByFinger).filter { isWanted(it) }.iterator()
+                        heldTenSecond = null
                     }
                     var next: Int? = null
-                    while (next == null && queue.hasNext()) {
-                        val candidate = queue.next()
+                    while (next == null) {
+                        val candidate = heldTenSecond?.also { heldTenSecond = null }
+                            ?: if (queue.hasNext()) queue.next() else break
                         if (!isWanted(candidate)) continue
                         if (isTenSecondExtra(candidate)) {
                             if (!tenSecondsEverywhereOk()) continue
+                            val paceWait = tenSecondPaceReason()
+                            if (paceWait != null) {
+                                heldTenSecond = candidate
+                                if (!tenSecondPaceLogged && paceWait != TenSecondGapReason) {
+                                    tenSecondPaceLogged = true
+                                    InAppLogger.info(Tag, "every-10-s pass waiting: $paceWait (drags still go straight away)")
+                                }
+                                break
+                            }
+                            if (tenSecondPaceLogged) {
+                                tenSecondPaceLogged = false
+                                InAppLogger.info(Tag, "every-10-s pass carrying on (${RequestBudget.count()} requests in 5 min)")
+                            }
+                            lastTenSecondStartMs = nowMs()
                             if (!tenSecondPassLogged) {
                                 tenSecondPassLogged = true
                                 InAppLogger.info(Tag, "every 30 s done: now every 10 s across the whole film (Wi-Fi, phone normal); ${baseLine()}")
@@ -568,7 +615,7 @@ internal class SeekPreviewFullSet(
                 if (second == null) {
                     // Fork: nothing to do; wait (a drag or watching on can add close-ups) instead of
                     // stopping, and hang up the connection after a while so it costs nothing.
-                    if (!caughtUpLogged && inFlight.isEmpty() &&
+                    if (!caughtUpLogged && inFlight.isEmpty() && heldTenSecond == null &&
                         (lastCaughtUpLog?.elapsedNow()?.inWholeMilliseconds ?: Long.MAX_VALUE) >= CaughtUpLogEveryMs
                     ) {
                         caughtUpLogged = true
@@ -586,7 +633,7 @@ internal class SeekPreviewFullSet(
                         source = null
                         if (verbose) InAppLogger.debug(Tag, "worker $number hung up (idle)")
                     }
-                    delay(IdlePollMs)
+                    delay(if (heldTenSecond != null) minOf(IdlePollMs, 250L) else IdlePollMs)
                     continue
                 }
                 idleSince = null
@@ -669,7 +716,11 @@ internal class SeekPreviewFullSet(
                             tenSecondPassStopped = true
                             InAppLogger.info(Tag, "server said too many requests: no more every-10-s pictures across the film for this video (every 30 s and around you carry on)")
                         }
-                        val wait = minOf(RateLimitFirstWaitMs shl (rateLimitHits - 1).coerceAtMost(4), RateLimitMaxWaitMs)
+                        val wait = minOf(
+                            RateLimitFirstWaitMs shl (rateLimitHits - 1).coerceAtMost(4),
+                            if (TorBoxLimitTest.active) 10_000L else RateLimitMaxWaitMs,
+                        )
+                        if (TorBoxLimitTest.active) TorBoxLimitTest.refused(error.message, RequestBudget.windows())
                         backoffUntilMs = nowMs() + wait
                         SeekPreviewLog.problem(Tag, "the server refused (too many requests)")
                         InAppLogger.warn(
@@ -719,6 +770,7 @@ internal class SeekPreviewFullSet(
                 failures = 0
                 retryRounds = 0
                 rateLimitHits = 0
+                if (TorBoxLimitTest.active) TorBoxLimitTest.pictureWorked(RequestBudget.windows())
                 val tookMs = mark.elapsedNow().inWholeMilliseconds
                 if (!describedVideo) {
                     describedVideo = true
@@ -1349,6 +1401,15 @@ internal class SeekPreviewFullSet(
         !tenSecondPassStopped && !rateLimited && seekPreviewThermalLevel() == 0 &&
             (local || DownloadNetworkGuard.transportState.value)
 
+    /** Fork (11 Dec): why the every-10-s pass should wait a moment, or null (none in the TorBox limit test). */
+    private fun tenSecondPaceReason(): String? {
+        if (TorBoxLimitTest.active) return null
+        val used = RequestBudget.count()
+        if (used >= TenSecondPauseAt) return "$used requests in 5 min (it waits above $TenSecondPauseAt to keep room for drags and the next video)"
+        if (nowMs() - lastTenSecondStartMs < TenSecondGapMs) return TenSecondGapReason
+        return null
+    }
+
     private fun isTenSecondExtra(second: Int): Boolean =
         second % BaseStepS != 0 && abs(second - planAnchorS) > FineAroundS
 
@@ -1424,9 +1485,18 @@ internal class SeekPreviewFullSet(
 
         fun count(): Int = synchronized(lock) { trim(); total }
 
+        /** Fork (11 Dec): requests over the last 10 s, 1 min and 5 min, for the TorBox limit test. */
+        fun windows(): String = synchronized(lock) {
+            trim()
+            val now = nowMs()
+            fun within(ms: Long): Int = stamps.filter { it.first >= now - ms }.sumOf { it.second }
+            "${within(10_000L)} in 10 s, ${within(60_000L)} in 1 min, $total in 5 min"
+        }
+
         /** How long to wait before the next picture, or 0. */
         fun waitMs(): Long = synchronized(lock) {
             trim()
+            if (TorBoxLimitTest.active) return@synchronized 0L
             if (total < HoldAt) return@synchronized 0L
             val oldest = stamps.firstOrNull()?.first ?: return@synchronized 0L
             (oldest + WindowMs - nowMs()).coerceAtLeast(1_000L)

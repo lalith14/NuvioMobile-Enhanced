@@ -231,6 +231,11 @@ internal object SeekPreviewCopies {
                         .onFailure { openError = it.message ?: it::class.simpleName }
                     val openTimedOut = !openWatch.isActive
                     openWatch.cancel()
+                    // Fork (11 Dec): stopped because another copy won (it used to say "didn't open").
+                    if (found.isCompleted) {
+                        InAppLogger.info(Tag, "$tag: stopped, another copy was chosen")
+                        return@launch
+                    }
                     if (openTimedOut) {
                         InAppLogger.info(Tag, "$tag: didn't open within ${PerCopyLimitMs / 1000} s, skipped")
                         return@launch
@@ -240,12 +245,19 @@ internal object SeekPreviewCopies {
                         InAppLogger.info(Tag, "$tag: couldn't be opened ($openError), skipped")
                         return@launch
                     }
-                    val ownPictures = own.await() ?: return@launch
+                    if (!own.isCompleted) InAppLogger.info(Tag, "$tag: opened, waiting for pictures of the playing file to compare with")
+                    val ownPictures = own.await()
+                    if (ownPictures == null) {
+                        InAppLogger.info(Tag, "$tag: stopped, no pictures of the playing file to compare with")
+                        return@launch
+                    }
                     val compareWatch = launch(Dispatchers.Default) { delay(PerCopyLimitMs); source.cancel() }
                     val result = compare(tag, source, ownPictures, lengthMs, ownDurationMs, widthPx, mark)
                     val compareTimedOut = !compareWatch.isActive
                     compareWatch.cancel()
-                    if (result == null && compareTimedOut) {
+                    if (result == null && found.isCompleted) {
+                        InAppLogger.info(Tag, "$tag: stopped, another copy was chosen")
+                    } else if (result == null && compareTimedOut) {
                         InAppLogger.info(Tag, "$tag: comparing took over ${PerCopyLimitMs / 1000} s, skipped")
                     }
                     if (result != null && found.complete(SeekPreviewCopyMatch(candidate, source, result.first, result.second))) {

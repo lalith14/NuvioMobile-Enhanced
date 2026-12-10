@@ -1,6 +1,9 @@
 package com.nuvio.app.features.streams
 
+import com.nuvio.app.features.details.MetaDetailsRepository
+import com.nuvio.app.features.player.AudioLanguageOption
 import com.nuvio.app.features.player.DeviceLanguagePreferences
+import com.nuvio.app.features.player.normalizeLanguageCode
 import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.player.resolvePreferredAudioLanguageTargets
 
@@ -80,12 +83,53 @@ internal object SmartLanguageReader {
         return SmartStreamLanguages(codes = codes, multiAudio = multi)
     }
 
-    fun preferredLanguages(): List<String> {
+    fun preferredLanguages(originalLanguage: String? = null): List<String> {
         val settings = PlayerSettingsRepository.uiState.value
         return resolvePreferredAudioLanguageTargets(
             preferredAudioLanguage = settings.preferredAudioLanguage,
             secondaryPreferredAudioLanguage = settings.secondaryPreferredAudioLanguage,
             deviceLanguages = DeviceLanguagePreferences.preferredLanguageCodes(),
+            contentOriginalLanguage = originalLanguage,
         ).map { it.substringBefore('-') }.distinct()
+    }
+
+    /** Fork: the second audio language the user picked in settings (not one of the iPhone's languages). */
+    fun chosenSecondLanguage(): String? {
+        val settings = PlayerSettingsRepository.uiState.value
+        return resolvePreferredAudioLanguageTargets(
+            preferredAudioLanguage = AudioLanguageOption.DEFAULT,
+            secondaryPreferredAudioLanguage = settings.secondaryPreferredAudioLanguage,
+            deviceLanguages = emptyList(),
+        ).firstOrNull()?.substringBefore('-')
+    }
+
+    /** Fork: a title's original language ("ta", or a name like "Tamil") as a 2-letter code. */
+    fun codeOf(language: String?): String? {
+        val first = language?.split(',', '/', '|')?.firstOrNull()?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            ?: return null
+        tokenCodes[first]?.let { return it }
+        return normalizeLanguageCode(first)?.substringBefore('-')?.takeIf { it.length == 2 }
+    }
+}
+
+/**
+ * Fork: the original language of the title whose streams are being sorted. Set when streams load
+ * (and kept for the player's fallback and next-episode picks of the same title); read each sort,
+ * because the title's details may arrive after the streams.
+ */
+internal object SmartTitleLanguage {
+    private var type: String? = null
+    private var metaId: String? = null
+
+    fun set(type: String, metaId: String) {
+        this.type = type
+        this.metaId = metaId
+    }
+
+    fun current(): String? {
+        val t = type ?: return null
+        val id = metaId ?: return null
+        return runCatching { MetaDetailsRepository.peek(t, id)?.language }.getOrNull()
+            ?.let(SmartLanguageReader::codeOf)
     }
 }

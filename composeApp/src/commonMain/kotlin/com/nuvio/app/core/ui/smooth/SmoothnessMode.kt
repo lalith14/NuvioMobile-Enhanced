@@ -22,6 +22,7 @@ object SmoothnessMode {
     private const val MobileEssentialsKey = "fork_save_mobile_data_v2"
     private const val SeekPreviewDebugKey = "fork_seek_preview_debug_v2"
     private const val PrepareBeforePlayingKey = "fork_prepare_before_playing_v2"
+    private const val TorBoxLimitTestKey = "fork_torbox_limit_test_v1"
 
     var userEnabled: Boolean by mutableStateOf(SmoothnessPlatform.loadBoolean(UserEnabledKey) ?: false)
         private set
@@ -59,6 +60,15 @@ object SmoothnessMode {
     fun updateSeekPreviewDebug(enabled: Boolean) {
         seekPreviewDebug = enabled
         SmoothnessPlatform.saveBoolean(SeekPreviewDebugKey, enabled)
+    }
+
+    /** Fork (11 Dec): "TorBox limit test", TEST app only (see TorBoxLimitTest). Off by default. */
+    var torBoxLimitTest: Boolean by mutableStateOf(SmoothnessPlatform.loadBoolean(TorBoxLimitTestKey) ?: false)
+        private set
+
+    fun updateTorBoxLimitTest(enabled: Boolean) {
+        torBoxLimitTest = enabled
+        SmoothnessPlatform.saveBoolean(TorBoxLimitTestKey, enabled)
     }
 
     /**

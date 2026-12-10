@@ -393,6 +393,21 @@ internal fun ForkHomeSettingsScreen(onBack: () -> Unit, page: Int = ForkSettings
                                 ForkHome.log("setting changed: detailed seek-bar logs ${if (on) "ON" else "off"}")
                             },
                         )
+                        if (com.nuvio.app.core.build.ForkBuildInfo.isTestBuild) {
+                            SettingsGroupDivider(isTablet = isTablet)
+                            SettingsSwitchRow(
+                                title = "TorBox limit test",
+                                description = "TEST app only. Takes away the seek bar's request limit so the logs show " +
+                                    "when TorBox starts refusing and for how long. The video may pause for a few " +
+                                    "minutes while TorBox blocks. Turn it off after testing.",
+                                checked = SmoothnessMode.torBoxLimitTest,
+                                isTablet = isTablet,
+                                onCheckedChange = { on ->
+                                    SmoothnessMode.updateTorBoxLimitTest(on)
+                                    ForkHome.log("setting changed: TorBox limit test ${if (on) "ON" else "off"}")
+                                },
+                            )
+                        }
                         SettingsGroupDivider(isTablet = isTablet)
                         var clearedSets by remember { mutableStateOf<Int?>(null) }
                         SettingsNavigationRow(
