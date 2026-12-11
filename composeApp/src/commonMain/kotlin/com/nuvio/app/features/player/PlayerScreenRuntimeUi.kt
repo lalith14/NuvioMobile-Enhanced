@@ -79,6 +79,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
     partyPanelInset: Dp,
     dockPartyPanel: Boolean,
 ) {
+    MeterRebuilds("player screen")
     val runtime = this
     val isEpisode = activeSeasonNumber != null && activeEpisodeNumber != null
     val currentGestureFeedback = liveGestureFeedback ?: gestureFeedback
@@ -519,6 +520,7 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
     folded: Boolean,
     modifier: Modifier,
 ) {
+    MeterRebuilds("controls")
     val isInPip = rememberIsInPictureInPicture()
     val seekPreview = rememberSeekPreviewController(
         url = activePlaybackSourceUrl?.takeIf {
@@ -982,7 +984,7 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
                 }
             },
             horizontalSafePadding = horizontalSafePadding,
-            modifier = modifier,
+            modifier = modifier.meterRedraws("controls"),
             seekPreview = seekPreview,
             onTimelineTouchChange = { touching -> isTouchingTimeline = touching },
             foldLayout = folded,

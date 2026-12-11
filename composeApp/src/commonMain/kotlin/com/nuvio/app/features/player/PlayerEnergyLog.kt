@@ -57,6 +57,8 @@ internal fun PlayerScreenRuntime.BindEnergyLog() {
                         header,
                         "video $state",
                         controller.diagnostics(),
+                        // Fork (11 Dec): what the screen itself was doing since the last line.
+                        "controls ${if (controlsVisible) "shown" else "hidden"}; ${RedrawMeter.note()}",
                         SeekPreviewOpening.current?.energyNote(),
                     ).joinToString(" | "),
                 )

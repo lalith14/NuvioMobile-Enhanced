@@ -676,7 +676,7 @@ actual fun PlatformPlayerSurface(
     }
 
     // Render the player view
-    Box(modifier = modifier) {
+    Box(modifier = modifier.meterRedraws("video area")) {
         UIKitViewController(
             factory = { bridge.createPlayerViewController() },
             modifier = Modifier

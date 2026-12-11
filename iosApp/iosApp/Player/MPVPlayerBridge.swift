@@ -398,8 +398,8 @@ final class MPVPlayerBridgeImpl: NSObject, NuvioPlayerBridge {
             // Fork (11 Dec): HDR makes the screen itself brighter than normal (more power, more heat).
             let boost = UIScreen.main.currentEDRHeadroom
             parts.append(boost > 1.05
-                ? String(format: "HDR screen boost %.1fx (highlights brighter than normal: adds heat)", Double(boost))
-                : "no HDR screen boost")
+                ? String(format: "HDR headroom available %.1fx (how much brighter HDR highlights could go, not what this video uses)", Double(boost))
+                : "no HDR headroom (screen at its brightest)")
             if UIScreen.main.isCaptured { parts.append("screen recording or mirroring ON (adds heat)") }
         }
         return parts.joined(separator: ", ")
@@ -765,8 +765,11 @@ final class MPVPlayerViewController: UIViewController {
         let biggest = steps.sorted { $0.1 > $1.1 }.prefix(3)
             .map { "\($0.0.prefix(40)) \(String(format: "%.1f", Double($0.1) / 1_000_000)) ms" }
             .joined(separator: ", ")
+        // Fork (11 Dec): a hot phone slows its chips down, so the same work takes longer per frame.
+        let heat = ProcessInfo.processInfo.thermalState
+        let slowed = (heat == .serious || heat == .critical) ? "; phone hot: chip slowed down, so the same work takes longer" : ""
         return "graphics chip \(String(format: "%.1f", Double(totalNanos) / 1_000_000)) ms per frame " +
-            "(about \(Int(busy))% busy at \(Int(fps.rounded())) fps; biggest steps: \(biggest))"
+            "(about \(Int(busy))% busy at \(Int(fps.rounded())) fps; biggest steps: \(biggest)\(slowed))"
     }
 
     var currentSpeed: Float = 1.0
@@ -1156,6 +1159,10 @@ final class MPVPlayerViewController: UIViewController {
         setSetupOption("target-colorspace-hint", "yes")
         setSetupOption("tone-mapping", "auto")
         setSetupOption("hdr-compute-peak", "yes")
+        // Fork (11 Dec): colour detail is stored at quarter size in nearly every video; mpv's default
+        // enlarges it with lanczos (two extra drawing steps, ~7 of ~10 ms per 4K frame on the graphics
+        // chip). Bilinear is done by the chip's own hardware, nearly free, and looks the same on a phone.
+        setSetupOption("cscale", "bilinear")
         setSetupOption("demuxer-max-bytes", "\(Self.isMemoryConstrained ? Self.constrainedDemuxerMaxBytes : Self.demuxerMaxBytes)")
         setSetupOption("demuxer-max-back-bytes", "\(Self.isMemoryConstrained ? Self.constrainedDemuxerMaxBackBytes : Self.demuxerMaxBackBytes)")
         // Fork: after a jump, carry on once half a second of video is ready (mpv's default waits 1 s).
@@ -1324,8 +1331,9 @@ final class MPVPlayerViewController: UIViewController {
         let interpolation = getString("interpolation") ?? "?"
         let shrink = getString("dscale") ?? "?"
         let correct = getString("correct-downscaling") ?? "?"
+        let colourScale = getString("cscale") ?? "?"
         return "player settings: HDR peak detection \(peak), deband \(deband), smooth motion \(interpolation), " +
-            "4K shrinking \(shrink) (correct \(correct))" + (coolerVideoOn ? ", cooler video ON (phone warm)" : "")
+            "4K shrinking \(shrink) (correct \(correct)), colour detail scaling \(colourScale)" + (coolerVideoOn ? ", cooler video ON (phone warm)" : "")
     }
 
     @objc private func willResignActive() {

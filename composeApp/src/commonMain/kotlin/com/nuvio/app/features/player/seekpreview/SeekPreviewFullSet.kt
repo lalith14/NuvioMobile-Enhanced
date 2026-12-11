@@ -164,8 +164,9 @@ private const val TenSecondGapReason = "1 picture a second"
  * phone as long as the app remembers the link for this movie/episode ("Reuse last link").
  *
  * While you watch: every 10 s for a minute around where you're playing, a whole-bar pass (every
- * 5 minutes, then every minute) by 1-2 "sweeper" picture-makers, then every 30 s. Every 10 s around
- * your finger when you drag. Up to 6 picture-makers (3 for 4K/HDR), 2 once the bar is covered unless
+ * 5 minutes, then every minute) by 1-2 "sweeper" picture-makers, then every 30 s, then it stops
+ * (lean seek bar, 11 Dec: no background every-10-s pass). Every 10 s around your finger when you
+ * drag. 4K films wait for a light copy; when hot, only drags make pictures. Up to 6 picture-makers (3 for 4K/HDR), 2 once the bar is covered unless
  * you're dragging, half when warm, 1 when hot; they wait (and hang up) when there's nothing to do.
  * Key frames only, decoded on the video chip. Pauses while the video buffers, in the background, in
  * Low Power Mode, below 20% battery, when very hot, and on mobile data (unless "Seek-bar previews on
@@ -952,9 +953,21 @@ internal class SeekPreviewFullSet(
         // (the same picture for 60 s of the bar) without cooling the phone. Only when iOS says "hot"
         // does it use at most half (3), still never 0; "very hot" stops it (blockedReason).
         if (rateLimited) reasons += "server refused earlier (retrying, no slow-down)"
-        if (thermal >= 2 && limit > HotWorkers) {
+        val dragging = isScrubbing()
+        // Fork (11 Dec, lean seek bar): a 4K film's background pictures wait for the light copy (each
+        // 4K picture is about 3x the data and decoding) once the copy check has its comparison pictures.
+        if (!copy && heavyVideo == true && copySearching && !dragging && !opening && checkPicturesReady()) {
+            limit = 0
+            reasons += "waiting for the light copy before more background pictures (drags still work)"
+        }
+        // Fork (11 Dec, lean seek bar): when iOS says hot, no background pictures; dragging still gets
+        // $HotWorkers picture-makers, so the bar never freezes under your finger.
+        if (thermal >= 2 && !dragging && !opening) {
+            limit = 0
+            reasons += "phone is hot: background pictures stop, drags still work"
+        } else if (thermal >= 2 && limit > HotWorkers) {
             limit = HotWorkers
-            reasons += "phone is hot: $HotWorkers at a time"
+            reasons += "phone is hot: $HotWorkers at a time while dragging"
         } else if (thermal >= 1) {
             reasons += "phone ${thermalName(thermal)} (no slow-down)"
         }
@@ -1378,9 +1391,18 @@ internal class SeekPreviewFullSet(
      * Wi-Fi (or a file on the phone), a phone at normal temperature, and the server never said "too
      * many requests" for this video (then only every 30 s, and every 10 s around you, carry on).
      */
-    private fun tenSecondsEverywhereOk(): Boolean =
-        // Fork (11 Dec): no stopping after a refusal or on a warm phone any more (owner: no limits).
-        seekPreviewThermalLevel() <= 1 && (local || DownloadNetworkGuard.transportState.value)
+    private fun tenSecondsEverywhereOk(): Boolean {
+        // Fork (11 Dec, lean seek bar): no background every-10-s pass across the whole film any more
+        // (about 870 more pictures and ~340 MB for a 2.5 h film, minutes of downloading and decoding
+        // while you watch). 10-s pictures are still made a minute around where you play and around
+        // your finger while you drag.
+        if (!tenSecondSkipLogged) {
+            tenSecondSkipLogged = true
+            InAppLogger.info(Tag, "lean seek bar: no background every-10-s pass (every 10 s only around where you play or drag)")
+        }
+        return false
+    }
+    private var tenSecondSkipLogged = false
 
     /** Fork (11 Dec): why the every-10-s pass should wait a moment, or null (none in the TorBox limit test). */
     private fun tenSecondPaceReason(): String? {
@@ -1390,6 +1412,13 @@ internal class SeekPreviewFullSet(
         if (used >= TenSecondPauseAt) return "$used requests in 5 min (it waits above $TenSecondPauseAt to keep room for drags and the next video)"
         if (nowMs() - lastTenSecondStartMs < TenSecondGapMs) return TenSecondGapReason
         return null
+    }
+
+    /** Fork (11 Dec): the copy check has enough pictures of the playing file to compare with. */
+    private fun checkPicturesReady(): Boolean {
+        val from = 120
+        val to = (durationS - 300).coerceAtLeast(from + 50)
+        return synchronized(frameTimesLock) { frameTimes.keys.count { it !in fromCopy && it in from..to } } >= 8
     }
 
     private fun isTenSecondExtra(second: Int): Boolean =

@@ -969,17 +969,33 @@ fun HomeScreen(
         enabledHomeItems.withDuplicateSafeLazyKeys(HomeCatalogSettingsItem::key)
     }
     val resolvedBadgeInputs = remember(activeProfileId, effectiveWatchProgressSource) {
-        mutableStateOf<Triple<WatchedUiState, List<WatchProgressEntry>, String>?>(null)
+        mutableStateOf<Triple<Set<String>, Set<String>, String>?>(null)
+    }
+    // Fork (11 Dec): the "fully watched" badges only depend on which episodes are watched or
+    // finished, not on where you stopped in a film. Before, every saved position (e.g. leaving the
+    // player) re-downloaded the details of every show you've watched, twice in a row (log 13:14:04 and
+    // 13:14:06, ~13 shows each) just as Home appeared, which made the phone stutter.
+    val badgeWatchedKeys = watchedUiState.watchedKeys
+    val badgeFinishedEpisodes = remember(watchProgressUiState.entries) {
+        watchProgressUiState.entries
+            .filter { it.isEpisode && it.isEffectivelyCompleted }
+            .mapTo(HashSet()) { it.videoId }
     }
     ScreenActivityEffect(
         activeProfileId,
         effectiveWatchProgressSource,
-        watchedUiState,
-        watchProgressUiState.entries,
+        badgeWatchedKeys,
+        badgeFinishedEpisodes,
     ) { active ->
         if (!active) return@ScreenActivityEffect
-        val inputs = Triple(watchedUiState, watchProgressUiState.entries, CurrentDateProvider.todayIsoDate())
+        val inputs = Triple(badgeWatchedKeys, badgeFinishedEpisodes, CurrentDateProvider.todayIsoDate())
         if (resolvedBadgeInputs.value == inputs) return@ScreenActivityEffect
+        // Fork (11 Dec): wait a moment so a burst of changes (closing the player, a sync) makes one check.
+        delay(1_500L)
+        com.nuvio.app.core.logging.InAppLogger.info(
+            "Home/Badges",
+            "checking watched badges (${if (resolvedBadgeInputs.value == null) "first time" else "watched episodes changed"})",
+        )
         if (
             resolveWatchedBadgesBulk(
                 watchedItems = watchedUiState.items,

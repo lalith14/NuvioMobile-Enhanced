@@ -50,6 +50,7 @@ internal fun StyledSubtitleOverlay(
     videoResizeMode: PlayerResizeMode = PlayerResizeMode.Fit,
     controlsVisible: Boolean = false,
 ) {
+    MeterRebuilds("subtitles")
     val fontFamily = rememberSubtitleFontFamily(style.appearance.fontId)
     val density = LocalDensity.current
     val animatedControlsLiftState = androidx.compose.animation.core.animateDpAsState(
