@@ -1,6 +1,7 @@
 package com.nuvio.app.features.streams
 
 import com.nuvio.app.features.details.MetaDetailsRepository
+import kotlinx.coroutines.launch
 import com.nuvio.app.features.player.AudioLanguageOption
 import com.nuvio.app.features.player.DeviceLanguagePreferences
 import com.nuvio.app.features.player.normalizeLanguageCode
@@ -157,6 +158,32 @@ internal object SmartTitleLanguage {
         val t = type ?: return null
         val id = metaId ?: return null
         return runCatching { MetaDetailsRepository.peek(t, id) }.getOrNull()
+    }
+
+    /** Fork (11 Dec): bumps when the title's details arrive, so the streams page sorts again. */
+    val changes = kotlinx.coroutines.flow.MutableStateFlow(0)
+
+    /**
+     * Fork (11 Dec): when the streams page opens straight from Continue watching, the title's details
+     * aren't loaded yet, so the first sort didn't know the language or length ("120 min assumed").
+     * Loads them in the background and sorts again when they arrive.
+     */
+    fun loadDetailsIfMissing(scope: kotlinx.coroutines.CoroutineScope) {
+        if (meta() != null) return
+        val t = type ?: return
+        val id = metaId ?: return
+        scope.launch {
+            val found = runCatching { MetaDetailsRepository.fetch(t, id) }.getOrNull()
+            com.nuvio.app.core.logging.InAppLogger.info(
+                "Streams/Sort",
+                if (found != null) {
+                    "title details loaded for sorting: language ${found.language ?: "unknown"}, length ${found.runtime ?: "unknown"}; sorting again"
+                } else {
+                    "title details not found: sorting with the language and length unknown"
+                },
+            )
+            changes.value = changes.value + 1
+        }
     }
 
     fun current(): String? = meta()?.language?.let(SmartLanguageReader::codeOf)

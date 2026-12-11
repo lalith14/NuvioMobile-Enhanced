@@ -92,12 +92,14 @@ internal fun rememberSmartStreams(
     val settings by SmartStreamSettingsRepository.state.collectAsStateWithLifecycle()
     val onWifi by DownloadNetworkGuard.transportState.collectAsStateWithLifecycle()
     val device = remember(onWifi) { currentSmartDeviceProfile() }
+    // Fork (11 Dec): sort again when the title's language and length arrive.
+    val titleInfo by SmartTitleLanguage.changes.collectAsStateWithLifecycle()
     DisposableEffect(Unit) {
         onDispose { SmartStreamSettingsRepository.onStreamsScreenClosed() }
     }
     val computed by produceState<Pair<String?, SmartStreamsResult>?>(
         initialValue = null,
-        listState, allState, settings, device, debridEnabled, isEpisode,
+        listState, allState, settings, device, debridEnabled, isEpisode, titleInfo,
     ) {
         if (allState.isAnyLoading) delay(SmartStreamsLoadingDebounceMs)
         value = withContext(SmartStreamRanking.dispatcher) {

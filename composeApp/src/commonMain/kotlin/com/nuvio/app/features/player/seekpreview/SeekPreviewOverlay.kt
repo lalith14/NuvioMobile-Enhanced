@@ -303,7 +303,7 @@ private fun SeekPreviewBubble(controller: SeekPreviewController, positionMs: Lon
 }
 
 /** Fork: how far the shown picture may be from the finger before a small loading dot says it's a stand-in. */
-private const val StandInAfterMs = 20_000L
+private const val StandInAfterMs = 10_000L // Fork (11 Dec): 10 s, the same distance letting go lands on a picture
 
 /**
  * Fork: a small spinning dot in the corner while the picture shown is the closest one made so far,
@@ -313,6 +313,9 @@ private const val StandInAfterMs = 20_000L
 private fun FarPictureDot(controller: SeekPreviewController, frame: SeekPreviewFrame) {
     val wanted = controller.wantedMs
     if (wanted < 0L || kotlin.math.abs(frame.positionMs - wanted) <= StandInAfterMs) return
+    // Fork (11 Dec): a picture more than 10 s from your finger is dimmed, so it doesn't look like the
+    // exact spot (letting go there lands on your finger, not on this picture).
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)))
     Box(Modifier.fillMaxSize().padding(6.dp), contentAlignment = Alignment.TopEnd) {
         CircularProgressIndicator(
             color = Color.White.copy(alpha = 0.85f),

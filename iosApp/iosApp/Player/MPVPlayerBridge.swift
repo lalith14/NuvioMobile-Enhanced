@@ -284,6 +284,54 @@ final class MPVPlayerBridgeImpl: NSObject, NuvioPlayerBridge {
     private var lastCpuSeconds: Double = MPVPlayerBridgeImpl.processCpuSeconds()
     private var lastCpuUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
     private var lastSeekBarCpuNanos: UInt64 = FFmpegSeekPreviewGenerator.seekBarCpuNanos()
+    // Fork (11 Dec): processor time per thread (by name), to see which part of the player heats the phone.
+    private var lastThreadCpu: [String: Double] = MPVPlayerBridgeImpl.threadCpuByName()
+    private static var mainThreadPort: mach_port_t = 0
+
+    /// Fork (11 Dec): processor seconds used so far, added up per thread name ("mpv/vo", "main (screen)", ...).
+    private static func threadCpuByName() -> [String: Double] {
+        if Thread.isMainThread { mainThreadPort = pthread_mach_thread_np(pthread_self()) }
+        var result: [String: Double] = [:]
+        var threadList: thread_act_array_t?
+        var count: mach_msg_type_number_t = 0
+        guard task_threads(mach_task_self_, &threadList, &count) == KERN_SUCCESS, let list = threadList else { return result }
+        defer {
+            for index in 0..<Int(count) { mach_port_deallocate(mach_task_self_, list[index]) }
+            vm_deallocate(
+                mach_task_self_,
+                vm_address_t(UInt(bitPattern: list)),
+                vm_size_t(Int(count) * MemoryLayout<thread_t>.stride)
+            )
+        }
+        for index in 0..<Int(count) {
+            let thread = list[index]
+            var info = thread_basic_info()
+            var infoCount = mach_msg_type_number_t(MemoryLayout<thread_basic_info_data_t>.size / MemoryLayout<integer_t>.size)
+            let status = withUnsafeMutablePointer(to: &info) { pointer -> kern_return_t in
+                pointer.withMemoryRebound(to: integer_t.self, capacity: Int(infoCount)) { raw in
+                    thread_info(thread, thread_flavor_t(THREAD_BASIC_INFO), raw, &infoCount)
+                }
+            }
+            guard status == KERN_SUCCESS else { continue }
+            let seconds = Double(info.user_time.seconds) + Double(info.user_time.microseconds) / 1_000_000 +
+                Double(info.system_time.seconds) + Double(info.system_time.microseconds) / 1_000_000
+            var name = ""
+            if let pthread = pthread_from_mach_thread_np(thread) {
+                var buffer = [CChar](repeating: 0, count: 64)
+                if pthread_getname_np(pthread, &buffer, buffer.count) == 0 { name = String(cString: buffer) }
+            }
+            if thread == mainThreadPort && mainThreadPort != 0 {
+                name = "main (screen and controls)"
+            } else if name.isEmpty {
+                name = "unnamed"
+            } else {
+                // "DefaultDispatcher-worker-12" and "...-worker-3" count as one group.
+                while let last = name.last, last.isNumber || last == "-" || last == " " || last == "#" { name.removeLast() }
+            }
+            result[name, default: 0] += seconds
+        }
+        return result
+    }
 
     private static func processCpuSeconds() -> Double {
         var usage = rusage()
@@ -307,11 +355,24 @@ final class MPVPlayerBridgeImpl: NSObject, NuvioPlayerBridge {
                     "seek-bar pictures \(Int(seekBar))%, video player and rest of the app \(Int(total - seekBar))%; " +
                     "video chip and graphics chip not included"
             )
+            // Fork (11 Dec): which threads used it (top 5), so the log says what's heating the phone.
+            let threads = Self.threadCpuByName()
+            let busiest = threads
+                .map { (name, seconds) in (name, max(0, seconds - (lastThreadCpu[name] ?? 0)) / span * 100) }
+                .filter { $0.1 >= 1 }
+                .sorted { $0.1 > $1.1 }
+                .prefix(5)
+                .map { "\($0.0) \(Int($0.1))%" }
+            if !busiest.isEmpty { parts.append("by thread: " + busiest.joined(separator: ", ")) }
+            lastThreadCpu = threads
         }
         lastCpuSeconds = cpuSeconds
         lastCpuUptime = uptime
         lastSeekBarCpuNanos = seekBarNanos
-        if let vc = playerVC { parts.append(vc.decodingDiagnostics()) }
+        if let vc = playerVC {
+            parts.append(vc.decodingDiagnostics())
+            parts.append(vc.gpuPassesNote())
+        }
         let heat: String
         switch ProcessInfo.processInfo.thermalState {
         case .nominal: heat = "normal"
@@ -334,6 +395,11 @@ final class MPVPlayerBridgeImpl: NSObject, NuvioPlayerBridge {
             }
             parts.append("battery \(level), \(state)")
             parts.append("screen brightness \(Int(UIScreen.main.brightness * 100))%")
+            // Fork (11 Dec): HDR makes the screen itself brighter than normal (more power, more heat).
+            let boost = UIScreen.main.currentEDRHeadroom
+            parts.append(boost > 1.05
+                ? String(format: "HDR screen boost %.1fx (highlights brighter than normal: adds heat)", Double(boost))
+                : "no HDR screen boost")
             if UIScreen.main.isCaptured { parts.append("screen recording or mirroring ON (adds heat)") }
         }
         return parts.joined(separator: ", ")
@@ -652,6 +718,57 @@ final class MPVPlayerViewController: UIViewController {
             " decoded on \(decodedOn), \(fps) fps shown, \(dropped) frames dropped (\(decoderDropped) by the decoder), " +
             forkRenderSettingsNote()
     }
+    /**
+     * Fork (11 Dec): how long the graphics chip spends drawing each new frame, from mpv's own timing
+     * of each drawing step (vo-passes), and the 3 biggest steps (e.g. scaling, HDR conversion), so a
+     * log says what in the picture work heats the phone. Says so when the phone can't time it.
+     */
+    func gpuPassesNote() -> String {
+        guard let ctx = mpv else { return "graphics chip time: player not running" }
+        var node = mpv_node()
+        guard mpv_get_property(ctx, "vo-passes", MPV_FORMAT_NODE, &node) >= 0 else {
+            return "graphics chip time: not reported by the player"
+        }
+        defer { mpv_free_node_contents(&node) }
+        func child(_ parent: mpv_node, _ key: String) -> mpv_node? {
+            guard parent.format == MPV_FORMAT_NODE_MAP,
+                  let list = parent.u.list?.pointee,
+                  let keys = list.keys,
+                  let values = list.values else { return nil }
+            for index in 0..<Int(list.num) {
+                if let name = keys[index], String(cString: name) == key { return values[index] }
+            }
+            return nil
+        }
+        guard let fresh = child(node, "fresh"),
+              fresh.format == MPV_FORMAT_NODE_ARRAY,
+              let array = fresh.u.list?.pointee,
+              let values = array.values else {
+            return "graphics chip time: not reported by the player"
+        }
+        var totalNanos: Int64 = 0
+        var steps: [(String, Int64)] = []
+        for index in 0..<Int(array.num) {
+            let step = values[index]
+            var description = "?"
+            if let desc = child(step, "desc"), desc.format == MPV_FORMAT_STRING, let text = desc.u.string {
+                description = String(cString: text)
+            }
+            var average: Int64 = 0
+            if let avg = child(step, "avg"), avg.format == MPV_FORMAT_INT64 { average = avg.u.int64 }
+            totalNanos += average
+            steps.append((description, average))
+        }
+        guard totalNanos > 0 else { return "graphics chip time: not measurable on this phone (\(steps.count) drawing steps)" }
+        let fps = Double(getString("estimated-vf-fps") ?? "") ?? 24
+        let busy = Double(totalNanos) * fps / 1_000_000_000 * 100
+        let biggest = steps.sorted { $0.1 > $1.1 }.prefix(3)
+            .map { "\($0.0.prefix(40)) \(String(format: "%.1f", Double($0.1) / 1_000_000)) ms" }
+            .joined(separator: ", ")
+        return "graphics chip \(String(format: "%.1f", Double(totalNanos) / 1_000_000)) ms per frame " +
+            "(about \(Int(busy))% busy at \(Int(fps.rounded())) fps; biggest steps: \(biggest))"
+    }
+
     var currentSpeed: Float = 1.0
     var currentErrorMessage: String {
         errorStateLock.lock()

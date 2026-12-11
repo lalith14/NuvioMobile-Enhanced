@@ -1,8 +1,6 @@
 package com.nuvio.app.features.player.seekpreview
 
-import com.nuvio.app.core.build.ForkBuildInfo
 import com.nuvio.app.core.logging.InAppLogger
-import com.nuvio.app.core.ui.smooth.SmoothnessMode
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlin.time.Clock
@@ -16,19 +14,23 @@ import kotlin.time.Clock
  * cap uses, so the number at the block is the one to set the cap from.
  */
 internal object TorBoxLimitTest {
-    private const val Tag = "Player/TorBoxLimitTest"
+    private const val Tag = "Player/TorBox"
     private val lock = SynchronizedObject()
     private var blockedAtMs = 0L
     private var videoWaitMs = 0L
     private var blocks = 0
 
+    /**
+     * Fork (11 Dec, owner: "no limitation for TorBox of any kind"): always on now, in every build. No
+     * request cap and no pace; the request counts and any refusal (BLOCKED / UNBLOCKED) are logged.
+     */
     val active: Boolean
-        get() = SmoothnessMode.torBoxLimitTest && ForkBuildInfo.isTestBuild
+        get() = true
 
     private fun nowMs(): Long = Clock.System.now().toEpochMilliseconds()
 
     fun started(counts: String) {
-        InAppLogger.info(Tag, "ON: no request cap, no every-10-s pace; after a refusal 1 picture-maker retries at most every 10 s ($counts)")
+        InAppLogger.info(Tag, "no request limit: pictures as fast as possible; after a refusal each picture-maker retries within 10 s ($counts)")
     }
 
     fun line(counts: String) {

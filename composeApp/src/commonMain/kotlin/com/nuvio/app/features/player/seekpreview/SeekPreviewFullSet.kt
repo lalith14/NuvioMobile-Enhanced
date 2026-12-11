@@ -66,9 +66,6 @@ private const val WatchingHeavyGapMs = 1_000L
 private const val WorkerRetryWaitMs = 15_000L
 private const val WorkerRetryRounds = 4
 
-/** Fork: once there's a picture every minute across the whole bar, fill the rest gently (1 for 4K/HDR). */
-private const val CoveredWorkers = 3
-private const val CoveredHeavyWorkers = 2
 private const val MaxDecodedInMemory = 30
 private const val WorkerGiveUpAfterFailures = 6
 private const val MaxTotalBytes = 1_500L * 1024 * 1024
@@ -102,7 +99,7 @@ private const val FingerCoarseAroundS = 120
 
 /** Fork: with nothing to do, a picture-maker checks again this often, and hangs up after this long idle. */
 private const val IdlePollMs = 1_000L
-private const val IdleHangUpMs = 20_000L
+private const val IdleHangUpMs = 120_000L // Fork (11 Dec): was 20 s; a new connection to TorBox costs 2-5 s, so idle ones stay open for the next drag
 
 /** Fork: the video plays smoothly this long before the picture-makers start (heavy files stuttered at start). */
 // Fork: no wait before starting (like the main build): the 10 s wait for 4K made the first
@@ -156,6 +153,9 @@ private const val RateLimitMaxWaitMs = 30_000L
  * up the room under the cap (it did: 6 picture-makers hit 650 and a drag waited 133 s).
  */
 private const val TenSecondGapMs = 1_000L
+
+/** Fork (11 Dec): picture-makers when iOS says the phone is hot (never 0: the bar froze at 0). */
+private const val HotWorkers = 3
 private const val TenSecondPauseAt = 450
 private const val TenSecondGapReason = "1 picture a second"
 
@@ -946,36 +946,17 @@ internal class SeekPreviewFullSet(
             reasons += "watching 4K, $WatchingHeavyWorkers at a time"
         }
         if (copySearching) reasons += "looking for a light copy"
-        if (covered && !isScrubbing() && !opening) {
-            val gentle = if (heavyVideo == true) CoveredHeavyWorkers else CoveredWorkers
-            if (limit > gentle) {
-                limit = gentle
-                reasons += "bar already covered, filling gaps gently"
-            }
-            // Fork: rest on a warm phone only once there's a picture every 30 s (before, it rested
-            // at every minute, so dragging showed the same picture for up to a minute).
-            if (thermal >= 1) {
-                if (baseComplete()) {
-                    limit = 0
-                    reasons += "every 30 s done and phone ${thermalName(thermal)}: resting until you drag or it cools"
-                } else if (limit > 1) {
-                    limit = 1
-                    reasons += "phone ${thermalName(thermal)}: 1 picture-maker until there's one every 30 s"
-                }
-            }
-        }
-        if (rateLimited) {
-            limit = 1
-            reasons += "server said too many requests earlier"
-        }
-        when {
-            thermal >= 2 -> {
-                // Fork: hot: only while you drag (1), otherwise none until it cools.
-                limit = if (isScrubbing()) minOf(limit, 1) else 0
-                reasons += if (isScrubbing()) "phone is hot, 1 while dragging" else "phone is hot: resting until it cools"
-            }
-            thermal == 1 && !isScrubbing() && limit > 1 -> { limit = 1; reasons += "phone is warm: 1 at a time" }
-            thermal == 1 && limit > 2 -> { limit = 2; reasons += "phone is warm, 2 while dragging" }
+        // Fork (11 Dec, owner: as fast as possible): no slowing down once the bar is covered, after
+        // the server refused, or on a warm phone. The logs showed the seek bar uses only 5-12% of the
+        // processor while 4K video uses 50-70%, and slowing it to 0-1 picture-makers froze the bar
+        // (the same picture for 60 s of the bar) without cooling the phone. Only when iOS says "hot"
+        // does it use at most half (3), still never 0; "very hot" stops it (blockedReason).
+        if (rateLimited) reasons += "server refused earlier (retrying, no slow-down)"
+        if (thermal >= 2 && limit > HotWorkers) {
+            limit = HotWorkers
+            reasons += "phone is hot: $HotWorkers at a time"
+        } else if (thermal >= 1) {
+            reasons += "phone ${thermalName(thermal)} (no slow-down)"
         }
         val note = "$limit picture-maker${if (limit == 1) "" else "s"} (${reasons.joinToString(", ")})"
         if (note != lastLimitNote) {
@@ -1398,11 +1379,12 @@ internal class SeekPreviewFullSet(
      * many requests" for this video (then only every 30 s, and every 10 s around you, carry on).
      */
     private fun tenSecondsEverywhereOk(): Boolean =
-        !tenSecondPassStopped && !rateLimited && seekPreviewThermalLevel() == 0 &&
-            (local || DownloadNetworkGuard.transportState.value)
+        // Fork (11 Dec): no stopping after a refusal or on a warm phone any more (owner: no limits).
+        seekPreviewThermalLevel() <= 1 && (local || DownloadNetworkGuard.transportState.value)
 
     /** Fork (11 Dec): why the every-10-s pass should wait a moment, or null (none in the TorBox limit test). */
     private fun tenSecondPaceReason(): String? {
+        // Fork (11 Dec, owner): no request limits of any kind; the counts are only logged.
         if (TorBoxLimitTest.active) return null
         val used = RequestBudget.count()
         if (used >= TenSecondPauseAt) return "$used requests in 5 min (it waits above $TenSecondPauseAt to keep room for drags and the next video)"

@@ -321,7 +321,10 @@ internal object SeekPreviewCopies {
             lengthNote = "length not known"
         }
         fun at(ownMs: Long, shiftMs: Long): Long = (ownMs * scale).toLong() + shiftMs
-        val needed = if (own.size >= 4) MatchesNeeded else MatchesNeededFromThree
+        // Fork (11 Dec): a copy whose length matches to the second (Spider-Man: 8700 s against 8700 s) is
+        // almost surely the same cut: 2 matching moments are enough, so its pictures start sooner.
+        val sameLength = lengthMs != null && ownDurationMs > 0L && scale == 1.0 && abs(lengthMs - ownDurationMs) <= 1_000L
+        val needed = if (own.size >= 4 && !sameLength) MatchesNeeded else MatchesNeededFromThree
         // Round 1: each time difference to try, the same moments; stop as soon as enough match.
         for (offset in offsets) {
             var matches = 0
