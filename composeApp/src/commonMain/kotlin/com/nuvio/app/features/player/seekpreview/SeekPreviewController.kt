@@ -136,6 +136,14 @@ internal class SeekPreviewController(
     /** Fork: the exact time of the frame behind the saved picture at [second], when known. */
     fun frameMsOf(second: Int): Long? = fullSet?.frameMsOf(second)
 
+    /** Fork (12 Dec): you let go; no new pictures until [landed]. Returns pictures still being made. */
+    fun holdForLanding(): Int = fullSet?.holdForLanding() ?: 0
+
+    /** Fork (12 Dec): the video plays at the new spot; pictures carry on. */
+    fun landed() {
+        fullSet?.landed()
+    }
+
     /** Fork: what the seek bar did in the last minute, for the energy log (null without a picture set). */
     fun energyNote(): String? = fullSet?.energyNote()
 

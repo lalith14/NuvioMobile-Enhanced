@@ -28,8 +28,6 @@ internal data class ForkHomePrefs(
     val hiddenServices: Set<Int> = emptySet(),
     /** Country for every streaming service. null = Auto (each service's biggest country). */
     val serviceRegion: String? = null,
-    val servicePageOrder: List<String> = emptyList(),
-    val servicePageHidden: Set<String> = emptySet(),
     val posterDefaultsApplied: Boolean = false,
 )
 

@@ -44,23 +44,11 @@ private const val SlowPictureMs = 2_500L
 private const val HeavyVideoWorkers = 3
 private const val UnknownVideoWorkers = 3
 
-/**
- * Fork (9 Dec): 4K straight from the file while you just watch: 3, as many as while dragging (the old
- * main app f0c3fbd61 did this and felt much quicker; warm/hot rules and cooler video still apply).
- */
-private const val WatchingHeavyWorkers = 3
-
 /** Fork (9 Dec): a link whose file name says 4K starts the light-copy check before the first picture. */
 private val LinkSays4K = Regex("(?i)(2160p|(?<![a-z0-9])4k(?![a-z0-9])|(?<![a-z])uhd(?![a-z]))")
 
 /** Fork: picture-makers while pictures come from a light copy (each picture is light: as many as 1080p). */
 private const val CopyWorkers = 6
-
-/**
- * Fork: while you're just watching (not dragging, not opening), at most one new picture every this
- * long (4K straight from the file only: about 60 a minute; 1080p and light copies go at full speed).
- */
-private const val WatchingHeavyGapMs = 1_000L
 
 /** Fork: a picture-maker that failed 6 times in a row waits this long (doubling) and tries again, 4 rounds. */
 private const val WorkerRetryWaitMs = 15_000L
@@ -101,14 +89,6 @@ private const val FingerCoarseAroundS = 120
 private const val IdlePollMs = 1_000L
 private const val IdleHangUpMs = 120_000L // Fork (11 Dec): was 20 s; a new connection to TorBox costs 2-5 s, so idle ones stay open for the next drag
 
-/** Fork: the video plays smoothly this long before the picture-makers start (heavy files stuttered at start). */
-// Fork: no wait before starting (like the main build): the 10 s wait for 4K made the first
-// pictures late; buffering still pauses the picture-makers.
-private const val SettleBeforeStartMs = 0L
-
-/** Fork: the settle wait for 1080p or smaller (they don't struggle at the start like 4K/HDR). */
-private const val LightSettleBeforeStartMs = 0L
-private const val SettleText = "letting the video settle first"
 private const val Tag = "Player/SeekPreview/Full"
 
 /** Fork: requests counted for opening a picture-maker (header and index reads). */
@@ -143,21 +123,15 @@ private const val CaughtUpLogEveryMs = 60_000L
 /** Fork: while pictures come from a 1080p copy, check it still matches the playing file every this many pictures. */
 private const val CopyRecheckEvery = 60
 
-/** Fork: after the server says "too many requests": wait 2 s, doubling up to 30 s, then 1 picture-maker. */
-private const val RateLimitFirstWaitMs = 2_000L
-private const val RateLimitMaxWaitMs = 30_000L
-
 /**
- * Fork (11 Dec): the every-10-s pass across the film goes at most 1 picture a second (60 a minute)
- * and waits while the seek bar has used more than this many requests in 5 minutes, so it can't use
- * up the room under the cap (it did: 6 picture-makers hit 650 and a drag waited 133 s).
+ * Fork: after the server says "too many requests": wait 2 s, doubling up to 10 s (owner, 11 Dec: no
+ * TorBox limits of any kind, so no request cap; only this short wait after a real refusal).
  */
-private const val TenSecondGapMs = 1_000L
+private const val RateLimitFirstWaitMs = 2_000L
+private const val RateLimitMaxWaitMs = 10_000L
 
-/** Fork (11 Dec): picture-makers when iOS says the phone is hot (never 0: the bar froze at 0). */
+/** Fork (11 Dec): picture-makers while dragging when iOS says the phone is hot. */
 private const val HotWorkers = 3
-private const val TenSecondPauseAt = 450
-private const val TenSecondGapReason = "1 picture a second"
 
 /**
  * Fork: the movie's seek-bar pictures, made in the background (Netflix-style) and kept on the
@@ -222,7 +196,6 @@ internal class SeekPreviewFullSet(
     private val failedSeconds = HashSet<Int>()
     private var pictureMsTotal = 0L
     private val verbose: Boolean get() = SeekPreviewLog.detailed
-    private var smoothSince: TimeSource.Monotonic.ValueTimeMark? = null
     // Fork: where the pictures are read from: the playing file, or a lighter 1080p copy of a 4K film.
     @Volatile
     private var pictureUrl = url
@@ -244,8 +217,6 @@ internal class SeekPreviewFullSet(
     private val triedCopies = HashSet<String>()
     /** Fork: copy pictures made since the last re-check that passed (the ones removed if the copy drifted). */
     private val copyUnverified = HashSet<Int>()
-    @Volatile
-    private var lastPictureStartMs = 0L
     /** Fork: which way the finger last moved (+1 forward, -1 back, 0 not known). */
     @Volatile
     private var fingerDirection = 0
@@ -273,19 +244,18 @@ internal class SeekPreviewFullSet(
     private var backoffUntilMs = 0L
     @Volatile
     private var rateLimited = false
-    /** Fork (9 Dec): the every-10-s pass across the film stops for good once the server refuses. */
-    private var tenSecondPassStopped = false
-    private var tenSecondPassLogged = false
-    /** Fork (11 Dec): a 10-s picture taken off the queue while the pace said wait; tried first next time. */
-    @Volatile
-    private var heldTenSecond: Int? = null
-    private var lastTenSecondStartMs = 0L
-    private var tenSecondPaceLogged = false
     private var rateLimitHits = 0
     private var budgetHoldLogged = false
     private var settled = false
+
+    /**
+     * Fork (12 Dec): from letting go of the seek bar until the video plays at the new spot, no new
+     * pictures start, so the video gets the whole connection to TorBox. Pictures already being made
+     * finish (stopping them would force a 2-5 s reconnect afterwards).
+     */
     @Volatile
-    private var warmUpDone = false
+    private var landingHold = false
+    private var landingHoldSafety: Job? = null
 
     @Volatile
     var appActive = true
@@ -324,23 +294,6 @@ internal class SeekPreviewFullSet(
         )
         aliveWorkers = Workers
         job = scope.launch {
-            if (TorBoxLimitTest.active) {
-                TorBoxLimitTest.started(RequestBudget.windows())
-                launch {
-                    var lastLineMs = 0L
-                    var lastLineCount = -1
-                    while (isActive) {
-                        delay(1_000L)
-                        TorBoxLimitTest.tick(isBuffering(), 1_000L)
-                        val count = RequestBudget.count()
-                        if (nowMs() - lastLineMs >= 30_000L && count != lastLineCount) {
-                            lastLineMs = nowMs()
-                            lastLineCount = count
-                            TorBoxLimitTest.line(RequestBudget.windows())
-                        }
-                    }
-                }
-            }
             repeat(Workers) { index ->
                 launch {
                     val wait = (index / 2) * WorkerStartStaggerMs
@@ -489,14 +442,7 @@ internal class SeekPreviewFullSet(
         var idleSince: TimeSource.Monotonic.ValueTimeMark? = null
         try {
             while (scope.isActive && !closed) {
-                var reason = pauseReason()
-                // Fork: while the video settles, picture-maker 1 makes one picture, so the connection
-                // and the file's index are ready and pictures come at once when they start.
-                if (reason == SettleText && number == 1 && !warmUpDone) {
-                    warmUpDone = true
-                    InAppLogger.info(Tag, "warming up: one picture while the video settles")
-                    reason = null
-                }
+                val reason = pauseReason()
                 if (reason != null) {
                     if (reason != lastPause) {
                         lastPause = reason
@@ -509,48 +455,25 @@ internal class SeekPreviewFullSet(
                     InAppLogger.info(Tag, "carrying on (${available.size} saved)")
                     lastPause = null
                 }
-                // Fork: stay clear of the server's request limit (TorBox blocks a server for 5 minutes
-                // after roughly 740-880 requests in 5 minutes, and that would stop the video too).
-                val budgetWaitMs = maxOf(RequestBudget.waitMs(), backoffUntilMs - nowMs())
-                if (budgetWaitMs > 0L) {
+                // Fork: after the server said "too many requests", wait a little (no request cap of our own).
+                val backoffMs = backoffUntilMs - nowMs()
+                if (backoffMs > 0L) {
                     if (!budgetHoldLogged) {
                         budgetHoldLogged = true
-                        InAppLogger.info(
-                            Tag,
-                            if (backoffUntilMs > nowMs()) "server said too many requests: waiting ${budgetWaitMs / 1000} s"
-                            else "near the server's request limit (${RequestBudget.count()} requests in 5 min): waiting ${budgetWaitMs / 1000} s",
-                        )
+                        InAppLogger.info(Tag, "server said too many requests: waiting ${backoffMs / 1000} s")
                     }
-                    delay(minOf(budgetWaitMs, PausePollMs * 3))
+                    delay(minOf(backoffMs, PausePollMs * 3))
                     continue
                 }
                 if (budgetHoldLogged) {
                     budgetHoldLogged = false
-                    InAppLogger.info(Tag, "carrying on after the request wait (${RequestBudget.count()} requests in 5 min)")
+                    InAppLogger.info(Tag, "carrying on after the server's wait (${RequestBudget.count()} requests in 5 min)")
                 }
-                // Fork: fewer picture-makers for 4K/HDR, once the bar is covered, and when the phone is warm.
+                // Fork: fewer picture-makers for 4K/HDR and when the phone is hot.
                 val limit = workerLimit()
                 if (number > limit) {
                     delay(PausePollMs)
                     continue
-                }
-                // Fork: while you're just watching, a gentle pace (cooler phone); dragging and the
-                // opening screen go at full speed.
-                val gapMs = when {
-                    isScrubbing() || SeekPreviewOpening.preparing -> 0L
-                    // Fork (9 Dec): 1080p and light copies at full speed (seek-bar pictures use 3-7% of
-                    // one core); only 4K straight from the file keeps a gentle pace while you watch.
-                    // 4K too since 9 Dec (owner: the old main app's full speed felt much quicker).
-                    onCopy -> 0L
-                    heavyVideo == true -> 0L
-                    else -> 0L
-                }
-                if (gapMs > 0L) {
-                    val waitMs = lastPictureStartMs + gapMs - nowMs()
-                    if (waitMs > 0L) {
-                        delay(minOf(waitMs, PausePollMs))
-                        continue
-                    }
                 }
                 // Fork: with only 1-2 picture-makers (warm or hot phone), dragging comes first: the
                 // whole-bar pass waits, so the part under your finger gets pictures straight away.
@@ -581,42 +504,18 @@ internal class SeekPreviewFullSet(
                     if (wanted >= 0 && wanted != planAnchorS) {
                         planAnchorS = wanted
                         queue = plan(durationS, wanted, finger = wantedByFinger).filter { isWanted(it) }.iterator()
-                        heldTenSecond = null
                     }
                     var next: Int? = null
-                    while (next == null) {
-                        val candidate = heldTenSecond?.also { heldTenSecond = null }
-                            ?: if (queue.hasNext()) queue.next() else break
-                        if (!isWanted(candidate)) continue
-                        if (isTenSecondExtra(candidate)) {
-                            if (!tenSecondsEverywhereOk()) continue
-                            val paceWait = tenSecondPaceReason()
-                            if (paceWait != null) {
-                                heldTenSecond = candidate
-                                if (!tenSecondPaceLogged && paceWait != TenSecondGapReason) {
-                                    tenSecondPaceLogged = true
-                                    InAppLogger.info(Tag, "every-10-s pass waiting: $paceWait (drags still go straight away)")
-                                }
-                                break
-                            }
-                            if (tenSecondPaceLogged) {
-                                tenSecondPaceLogged = false
-                                InAppLogger.info(Tag, "every-10-s pass carrying on (${RequestBudget.count()} requests in 5 min)")
-                            }
-                            lastTenSecondStartMs = nowMs()
-                            if (!tenSecondPassLogged) {
-                                tenSecondPassLogged = true
-                                InAppLogger.info(Tag, "every 30 s done: now every 10 s across the whole film (Wi-Fi, phone normal); ${baseLine()}")
-                            }
-                        }
-                        next = candidate
+                    while (next == null && queue.hasNext()) {
+                        val candidate = queue.next()
+                        if (isWanted(candidate)) next = candidate
                     }
                     next?.also { inFlight += it }
                 }
                 if (second == null) {
                     // Fork: nothing to do; wait (a drag or watching on can add close-ups) instead of
                     // stopping, and hang up the connection after a while so it costs nothing.
-                    if (!caughtUpLogged && inFlight.isEmpty() && heldTenSecond == null &&
+                    if (!caughtUpLogged && inFlight.isEmpty() &&
                         (lastCaughtUpLog?.elapsedNow()?.inWholeMilliseconds ?: Long.MAX_VALUE) >= CaughtUpLogEveryMs
                     ) {
                         caughtUpLogged = true
@@ -634,12 +533,11 @@ internal class SeekPreviewFullSet(
                         source = null
                         if (verbose) InAppLogger.debug(Tag, "worker $number hung up (idle)")
                     }
-                    delay(if (heldTenSecond != null) minOf(IdlePollMs, 250L) else IdlePollMs)
+                    delay(IdlePollMs)
                     continue
                 }
                 idleSince = null
                 caughtUpLogged = false
-                lastPictureStartMs = nowMs()
                 val draggingNow = isScrubbing()
                 val mark = TimeSource.Monotonic.markNow()
                 val result = try {
@@ -713,21 +611,13 @@ internal class SeekPreviewFullSet(
                     if (isRateLimit(error.message)) {
                         rateLimitHits++
                         rateLimited = true
-                        if (!tenSecondPassStopped) {
-                            tenSecondPassStopped = true
-                            InAppLogger.info(Tag, "server said too many requests: no more every-10-s pictures across the film for this video (every 30 s and around you carry on)")
-                        }
-                        val wait = minOf(
-                            RateLimitFirstWaitMs shl (rateLimitHits - 1).coerceAtMost(4),
-                            if (TorBoxLimitTest.active) 10_000L else RateLimitMaxWaitMs,
-                        )
-                        if (TorBoxLimitTest.active) TorBoxLimitTest.refused(error.message, RequestBudget.windows())
+                        val wait = minOf(RateLimitFirstWaitMs shl (rateLimitHits - 1).coerceAtMost(4), RateLimitMaxWaitMs)
                         backoffUntilMs = nowMs() + wait
                         SeekPreviewLog.problem(Tag, "the server refused (too many requests)")
                         InAppLogger.warn(
                             Tag,
-                            "server refused with too many requests (hit $rateLimitHits, ${RequestBudget.count()} requests in 5 min): " +
-                                "waiting ${wait / 1000} s, then 1 picture-maker",
+                            "server refused with too many requests (hit $rateLimitHits, ${RequestBudget.count()} requests in 5 min; " +
+                                "server said: ${error.message?.take(160) ?: "nothing"}): waiting ${wait / 1000} s",
                         )
                         queueLock.withLock { failedSeconds -= second }
                         failures = 0
@@ -771,7 +661,6 @@ internal class SeekPreviewFullSet(
                 failures = 0
                 retryRounds = 0
                 rateLimitHits = 0
-                if (TorBoxLimitTest.active) TorBoxLimitTest.pictureWorked(RequestBudget.windows())
                 val tookMs = mark.elapsedNow().inWholeMilliseconds
                 if (!describedVideo) {
                     describedVideo = true
@@ -853,38 +742,39 @@ internal class SeekPreviewFullSet(
 
     /** Why all picture-makers should wait right now, or null to carry on (warmth is in [workerLimit]). */
     private fun pauseReason(): String? {
-        if (isBuffering()) {
-            if (!settled) smoothSince = null // the 10 s of smooth playback start again after buffering
-            return "the video is buffering"
+        if (landingHold) return "letting the video load the new spot"
+        if (isBuffering()) return "the video is buffering"
+        if (!settled) {
+            // Fork: the light-copy check waits for this (the video has started without buffering).
+            settled = true
+            val height = videoHeight()
+            InAppLogger.info(Tag, "${if (height > 0) "${height}p" else "size not known yet"}: starting the picture-makers at once")
         }
-        return settleReason() ?: blockedReason()
+        return blockedReason()
     }
 
     /**
-     * Fork: at the start, wait until the video has played smoothly for 10 s, so the picture-makers
-     * don't compete with a heavy file (4K/HDR, TrueHD) while it starts (audio underruns were logged).
-     * Dragging the bar skips the wait: then you want pictures now.
+     * Fork (12 Dec): you let go of the seek bar; no new pictures until [landed] (at most 6 s), so the
+     * video gets TorBox's full speed for the new spot. Returns how many pictures were still being made.
      */
-    private fun settleReason(): String? {
-        if (settled) return null
-        if (isScrubbing()) {
-            settled = true
-            InAppLogger.info(Tag, "starting early: you're dragging the bar")
-            return null
+    fun holdForLanding(): Int {
+        if (closed) return 0
+        landingHold = true
+        landingHoldSafety?.cancel()
+        landingHoldSafety = scope.launch {
+            delay(6_000L)
+            if (landingHold) {
+                landingHold = false
+                InAppLogger.info(Tag, "seek-bar pictures carry on (the video took over 6 s to reach the new spot)")
+            }
         }
-        val since = smoothSince ?: TimeSource.Monotonic.markNow().also { smoothSince = it }
-        val height = videoHeight()
-        val settleMs = if (height in 1..1200) LightSettleBeforeStartMs else SettleBeforeStartMs
-        if (since.elapsedNow().inWholeMilliseconds >= settleMs) {
-            settled = true
-            InAppLogger.info(
-                Tag,
-                if (settleMs == 0L) "${if (height > 0) "${height}p" else "size not known yet"}: starting the picture-makers at once"
-                else "video played smoothly for ${settleMs / 1000} s (${if (height > 0) "${height}p" else "size not known"}): starting the picture-makers",
-            )
-            return null
-        }
-        return SettleText
+        return inFlight.size
+    }
+
+    /** Fork (12 Dec): the video plays at the new spot; seek-bar pictures carry on. */
+    fun landed() {
+        landingHoldSafety?.cancel()
+        landingHold = false
     }
 
     /** Reasons the picture-makers stay off for a while (not just a moment of buffering). */
@@ -940,12 +830,6 @@ internal class SeekPreviewFullSet(
         // (before, "bar already covered" left 1 and the opening waited the full 5 s for one picture).
         val opening = SeekPreviewOpening.preparing
         if (opening) reasons += "opening screen"
-        // Fork: 4K/HDR straight from the file: 1 picture-maker while you just watch (2 while dragging
-        // or opening), so building the bar doesn't warm the phone.
-        if (!copy && heavyVideo == true && !isScrubbing() && !opening && limit > WatchingHeavyWorkers) {
-            limit = WatchingHeavyWorkers
-            reasons += "watching 4K, $WatchingHeavyWorkers at a time"
-        }
         if (copySearching) reasons += "looking for a light copy"
         // Fork (11 Dec, owner: as fast as possible): no slowing down once the bar is covered, after
         // the server refused, or on a warm phone. The logs showed the seek bar uses only 5-12% of the
@@ -1381,37 +1265,9 @@ internal class SeekPreviewFullSet(
         add(grid.filter { it % 300 == 0 })
         add(grid.filter { it % 60 == 0 })
         add(grid.filter { it % BaseStepS == 0 })
-        // Fork (9 Dec): then every 10 s across the whole film (only while [tenSecondsEverywhereOk]).
-        add(grid)
+        // Fork (11 Dec, lean seek bar): no every-10-s pass across the whole film; 10-s pictures only
+        // a minute around where you play or drag.
         return ordered.toList()
-    }
-
-    /**
-     * Fork (9 Dec): after a picture every 30 s, every 10 s across the whole film too, while it's cheap:
-     * Wi-Fi (or a file on the phone), a phone at normal temperature, and the server never said "too
-     * many requests" for this video (then only every 30 s, and every 10 s around you, carry on).
-     */
-    private fun tenSecondsEverywhereOk(): Boolean {
-        // Fork (11 Dec, lean seek bar): no background every-10-s pass across the whole film any more
-        // (about 870 more pictures and ~340 MB for a 2.5 h film, minutes of downloading and decoding
-        // while you watch). 10-s pictures are still made a minute around where you play and around
-        // your finger while you drag.
-        if (!tenSecondSkipLogged) {
-            tenSecondSkipLogged = true
-            InAppLogger.info(Tag, "lean seek bar: no background every-10-s pass (every 10 s only around where you play or drag)")
-        }
-        return false
-    }
-    private var tenSecondSkipLogged = false
-
-    /** Fork (11 Dec): why the every-10-s pass should wait a moment, or null (none in the TorBox limit test). */
-    private fun tenSecondPaceReason(): String? {
-        // Fork (11 Dec, owner): no request limits of any kind; the counts are only logged.
-        if (TorBoxLimitTest.active) return null
-        val used = RequestBudget.count()
-        if (used >= TenSecondPauseAt) return "$used requests in 5 min (it waits above $TenSecondPauseAt to keep room for drags and the next video)"
-        if (nowMs() - lastTenSecondStartMs < TenSecondGapMs) return TenSecondGapReason
-        return null
     }
 
     /** Fork (11 Dec): the copy check has enough pictures of the playing file to compare with. */
@@ -1420,9 +1276,6 @@ internal class SeekPreviewFullSet(
         val to = (durationS - 300).coerceAtLeast(from + 50)
         return synchronized(frameTimesLock) { frameTimes.keys.count { it !in fromCopy && it in from..to } } >= 8
     }
-
-    private fun isTenSecondExtra(second: Int): Boolean =
-        second % BaseStepS != 0 && abs(second - planAnchorS) > FineAroundS
 
     private fun fullGrid(durationS: Int): List<Int> =
         (0..(durationS - 2).coerceAtLeast(0) step FullSetStepS).toList()
@@ -1464,54 +1317,25 @@ internal class SeekPreviewFullSet(
     }
 
     /**
-     * Fork: picture requests to the server over the last 5 minutes, for every video together. A
-     * picture is about one request; opening a picture-maker reads the header and index (a few more).
-     * Holds new pictures at [HoldAt], well under TorBox's block (about 740-880), leaving room for the
-     * video's own requests. Normal films never get there.
+     * Fork: picture requests to the server over the last 5 minutes, for every video together (a
+     * picture is about one request; opening a picture-maker a few more). Only counted for the log:
+     * no cap (owner, 11 Dec; TorBox didn't refuse up to 948 in 5 min).
      */
     private object RequestBudget {
         private const val WindowMs = 5 * 60_000L
-        private const val HoldAt = 650
         private val lock = SynchronizedObject()
         private val stamps = ArrayDeque<Pair<Long, Int>>()
         private var total = 0
-        private var lastLoggedHundred = 0
 
         fun add(weight: Int) {
-            synchronized(lock) { addLocked(weight) }
-        }
-
-        private fun addLocked(weight: Int) {
-            trim()
-            stamps.addLast(nowMs() to weight)
-            total += weight
-            val hundred = total / 100
-            if (hundred > lastLoggedHundred) {
-                lastLoggedHundred = hundred
-                InAppLogger.info(Tag, "server requests for seek-bar pictures: $total in the last 5 min")
-            } else if (hundred < lastLoggedHundred) {
-                lastLoggedHundred = hundred
+            synchronized(lock) {
+                trim()
+                stamps.addLast(nowMs() to weight)
+                total += weight
             }
         }
 
         fun count(): Int = synchronized(lock) { trim(); total }
-
-        /** Fork (11 Dec): requests over the last 10 s, 1 min and 5 min, for the TorBox limit test. */
-        fun windows(): String = synchronized(lock) {
-            trim()
-            val now = nowMs()
-            fun within(ms: Long): Int = stamps.filter { it.first >= now - ms }.sumOf { it.second }
-            "${within(10_000L)} in 10 s, ${within(60_000L)} in 1 min, $total in 5 min"
-        }
-
-        /** How long to wait before the next picture, or 0. */
-        fun waitMs(): Long = synchronized(lock) {
-            trim()
-            if (TorBoxLimitTest.active) return@synchronized 0L
-            if (total < HoldAt) return@synchronized 0L
-            val oldest = stamps.firstOrNull()?.first ?: return@synchronized 0L
-            (oldest + WindowMs - nowMs()).coerceAtLeast(1_000L)
-        }
 
         private fun trim() {
             val cutoff = nowMs() - WindowMs

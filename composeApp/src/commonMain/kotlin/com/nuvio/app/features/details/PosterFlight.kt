@@ -10,7 +10,6 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import com.nuvio.app.core.logging.InAppLogger
 import com.nuvio.app.core.ui.platformPhysicalTopInset
-import com.nuvio.app.core.ui.smooth.SmoothnessMode
 import com.nuvio.app.navigation.LocalUseNativeNavigation
 import kotlin.time.TimeMark
 import kotlinx.coroutines.launch
@@ -148,7 +147,6 @@ object PosterFlight {
     internal fun prepare(cardPx: Rect, env: PosterFlightEnv, cardCorner: Dp, cardImageUrl: String?) {
         pending = null
         pendingAt = null
-        if (!SmoothnessMode.posterDetails) return
         env.topInsetDp ?: return // not the iPhone page system
         val d = env.density
         val w = cardPx.width / d

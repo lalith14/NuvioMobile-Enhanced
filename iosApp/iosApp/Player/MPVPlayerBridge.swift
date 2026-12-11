@@ -1164,6 +1164,10 @@ final class MPVPlayerViewController: UIViewController {
         // enlarges it with lanczos (two extra drawing steps, ~7 of ~10 ms per 4K frame on the graphics
         // chip). Bilinear is done by the chip's own hardware, nearly free, and looks the same on a phone.
         setSetupOption("cscale", "bilinear")
+        // Fork (12 Dec): enlarging 1080p to the screen with mpv's default lanczos took ~6 of ~7 ms per
+        // frame on the graphics chip; catmull_rom (a sharp 4x4 filter instead of 6x6) costs about half
+        // and looks nearly the same at the small 1080p -> phone-screen step. 4K uses dscale, not this.
+        setSetupOption("scale", "catmull_rom")
         setSetupOption("demuxer-max-bytes", "\(Self.isMemoryConstrained ? Self.constrainedDemuxerMaxBytes : Self.demuxerMaxBytes)")
         setSetupOption("demuxer-max-back-bytes", "\(Self.isMemoryConstrained ? Self.constrainedDemuxerMaxBackBytes : Self.demuxerMaxBackBytes)")
         // Fork: after a jump, carry on once half a second of video is ready (mpv's default waits 1 s).
@@ -1333,8 +1337,9 @@ final class MPVPlayerViewController: UIViewController {
         let shrink = getString("dscale") ?? "?"
         let correct = getString("correct-downscaling") ?? "?"
         let colourScale = getString("cscale") ?? "?"
+        let enlarge = getString("scale") ?? "?"
         return "player settings: HDR peak detection \(peak), deband \(deband), smooth motion \(interpolation), " +
-            "4K shrinking \(shrink) (correct \(correct)), colour detail scaling \(colourScale)" + (coolerVideoOn ? ", cooler video ON (phone warm)" : "")
+            "4K shrinking \(shrink) (correct \(correct)), colour detail scaling \(colourScale), enlarging \(enlarge)" + (coolerVideoOn ? ", cooler video ON (phone warm)" : "")
     }
 
     @objc private func willResignActive() {

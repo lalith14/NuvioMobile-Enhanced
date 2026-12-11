@@ -153,7 +153,7 @@ internal object DetailsWarmup {
         // Poster style: start reading the tapped poster now, so the page's poster card is ready.
         val poster = tappedPoster
         val context = imageContext
-        if (poster != null && context != null && SmoothnessMode.posterDetails) {
+        if (poster != null && context != null) {
             runCatching {
                 SingletonImageLoader.get(context).enqueue(forkPosterRequest(context, poster.first, poster.second))
             }

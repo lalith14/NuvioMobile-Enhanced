@@ -127,11 +127,10 @@ private fun isPhoneWidth(): Boolean {
 @Composable
 internal fun DetailsLoadingPage(type: String, id: String): Boolean {
     val data = remember(type, id) { posterTopData(type, id, meta = null) }
-    if (!SmoothnessMode.posterDetails || !isPhoneWidth() || data == null) {
+    if (!isPhoneWidth() || data == null) {
         LaunchedEffect(type, id) {
             OpenTiming.log(
                 when {
-                    !SmoothnessMode.posterDetails -> "style: backdrop (poster style is off)"
                     data == null -> "style: backdrop for loading (no catalog info for this title)"
                     else -> "style: backdrop (iPad or wide screen)"
                 },
@@ -253,7 +252,7 @@ internal fun ForkDetailHero(
     onHeroTrailerError: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    if (!SmoothnessMode.posterDetails || isTablet || !isPhoneWidth()) {
+    if (isTablet || !isPhoneWidth()) {
         DetailHero(
             meta = meta,
             isTablet = isTablet,

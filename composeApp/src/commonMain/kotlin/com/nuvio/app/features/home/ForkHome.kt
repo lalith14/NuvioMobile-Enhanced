@@ -223,9 +223,6 @@ internal object ForkHome {
         if (a.serviceOrder != b.serviceOrder) add("service order changed")
         if (a.hiddenServices != b.hiddenServices) add("hidden services ${b.hiddenServices.size}")
         if (a.serviceRegion != b.serviceRegion) add("streaming country ${b.serviceRegion ?: "Auto"}")
-        if (a.servicePageOrder != b.servicePageOrder || a.servicePageHidden != b.servicePageHidden) {
-            add("service page rows: hidden ${b.servicePageHidden.joinToString().ifEmpty { "none" }}")
-        }
     }.joinToString("; ").ifEmpty { "no change" }
 
     /** "Not interested" from the poster menu: hidden on Home, and it no longer shapes your picks. */

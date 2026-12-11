@@ -477,8 +477,6 @@ internal object SeekPreviewCopies {
         "Web" to Regex("""(?i)(WEB-?DL|WEBRip|(?<![a-z])WEB(?![a-z]))"""),
     )
 
-    private fun formatMs(ms: Long): String = "${ms / 1000}.${((ms % 1000) / 100)}s"
-
     /** How alike two signatures are (-1..1). */
     private fun correlation(sa: DoubleArray, sb: DoubleArray): Double {
         var dot = 0.0
@@ -502,19 +500,28 @@ internal object SeekPreviewCopies {
             val c = pixels[x.coerceIn(0, pw - 1), y.coerceIn(0, ph - 1)]
             return 0.299 * c.red + 0.587 * c.green + 0.114 * c.blue
         }
-        // Black bars: rows/columns (sampled) whose average is nearly black, from each edge inward.
+        // Black bars: rows/columns (sampled) where every sample is nearly black, from each edge inward.
+        // Fork (12 Dec): every sample, not the average (a dark scene's edge counted as a bar and was cut
+        // off on one picture but not the other: all four Dexter copies failed with the same scores), and
+        // the same amount from both sides (bars are always even; a dark edge on one side isn't a bar).
         val sampleX = (0 until 48).map { (it * pw) / 48 + pw / 96 }
         val sampleY = (0 until 27).map { (it * ph) / 27 + ph / 54 }
-        fun rowDark(y: Int) = sampleX.sumOf { luma(it, y) } / sampleX.size < 0.06
-        fun columnDark(x: Int) = sampleY.sumOf { luma(x, it) } / sampleY.size < 0.06
+        fun rowDark(y: Int) = sampleX.all { luma(it, y) < 0.08 }
+        fun columnDark(x: Int) = sampleY.all { luma(x, it) < 0.08 }
         var top = 0
         while (top < ph / 3 && rowDark(top)) top++
-        var bottom = ph - 1
-        while (bottom > ph * 2 / 3 && rowDark(bottom)) bottom--
+        var bottomBar = 0
+        while (bottomBar < ph / 3 && rowDark(ph - 1 - bottomBar)) bottomBar++
+        val rowsCut = minOf(top, bottomBar)
+        top = rowsCut
+        val bottom = ph - 1 - rowsCut
         var left = 0
         while (left < pw / 3 && columnDark(left)) left++
-        var right = pw - 1
-        while (right > pw * 2 / 3 && columnDark(right)) right--
+        var rightBar = 0
+        while (rightBar < pw / 3 && columnDark(pw - 1 - rightBar)) rightBar++
+        val columnsCut = minOf(left, rightBar)
+        left = columnsCut
+        val right = pw - 1 - columnsCut
         val cw = (right - left + 1).coerceAtLeast(1)
         val ch = (bottom - top + 1).coerceAtLeast(1)
         val w = 32

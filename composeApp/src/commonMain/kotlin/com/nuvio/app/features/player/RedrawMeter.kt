@@ -16,28 +16,57 @@ import kotlin.time.TimeSource
  */
 internal object RedrawMeter {
     private val lock = SynchronizedObject()
-    private val builds = LinkedHashMap<String, Int>()
-    private val draws = LinkedHashMap<String, Int>()
-    private var since = TimeSource.Monotonic.markNow()
+    private val builds = LinkedHashMap<Pair<String, Boolean>, Int>()
+    private val draws = LinkedHashMap<Pair<String, Boolean>, Int>()
 
-    fun build(name: String) = synchronized(lock) { builds[name] = (builds[name] ?: 0) + 1 }
+    // Fork (12 Dec): counted separately while the controls are shown and hidden, each per second of
+    // its own time (a still screen with the controls hidden should be close to 0).
+    private var controlsShown = false
+    private var lastSwitch = TimeSource.Monotonic.markNow()
+    private var shownMs = 0L
+    private var hiddenMs = 0L
 
-    fun draw(name: String) = synchronized(lock) { draws[name] = (draws[name] ?: 0) + 1 }
+    private fun account() {
+        val ms = lastSwitch.elapsedNow().inWholeMilliseconds
+        if (controlsShown) shownMs += ms else hiddenMs += ms
+        lastSwitch = TimeSource.Monotonic.markNow()
+    }
 
-    /** Per second since the last call, then starts counting again. */
+    fun setControlsShown(shown: Boolean) = synchronized(lock) {
+        if (shown == controlsShown) return@synchronized
+        account()
+        controlsShown = shown
+    }
+
+    fun build(name: String) = synchronized(lock) { (name to controlsShown).let { builds[it] = (builds[it] ?: 0) + 1 } }
+
+    fun draw(name: String) = synchronized(lock) { (name to controlsShown).let { draws[it] = (draws[it] ?: 0) + 1 } }
+
+    /** Per second since the last call (shown and hidden time apart), then starts counting again. */
     fun note(): String = synchronized(lock) {
-        val seconds = since.elapsedNow().inWholeMilliseconds.coerceAtLeast(1L) / 1000.0
-        fun list(map: Map<String, Int>): String =
-            if (map.isEmpty()) "none"
-            else map.entries.sortedByDescending { it.value }.joinToString(", ") { (name, count) ->
-                "$name ${((count / seconds) * 10).toInt() / 10.0}/s"
+        account()
+        fun list(map: Map<Pair<String, Boolean>, Int>, shown: Boolean): String {
+            val seconds = (if (shown) shownMs else hiddenMs).coerceAtLeast(1L) / 1000.0
+            val entries = map.entries.filter { it.key.second == shown }
+            return if (entries.isEmpty()) "none"
+            else entries.sortedByDescending { it.value }.joinToString(", ") { (key, count) ->
+                "${key.first} ${((count / seconds) * 10).toInt() / 10.0}/s"
             }
-        val text = "screen rebuilds: ${list(builds)}; screen redraws: ${list(draws)}"
+        }
+        val text = "controls shown ${shownMs / 1000} s: rebuilds ${list(builds, true)}, redraws ${list(draws, true)}; " +
+            "controls hidden ${hiddenMs / 1000} s: rebuilds ${list(builds, false)}, redraws ${list(draws, false)}"
         builds.clear()
         draws.clear()
-        since = TimeSource.Monotonic.markNow()
+        shownMs = 0L
+        hiddenMs = 0L
         text
     }
+}
+
+/** Fork (12 Dec): tells the meter whether the player controls are on screen. */
+@Composable
+internal fun MeterControlsShown(shown: Boolean) {
+    SideEffect { RedrawMeter.setControlsShown(shown) }
 }
 
 /** Fork (11 Dec): counts each time this part of the screen is rebuilt. */

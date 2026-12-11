@@ -27,6 +27,7 @@ private var lastThermalSeen = -1
  */
 @Composable
 internal fun PlayerScreenRuntime.BindEnergyLog() {
+    MeterControlsShown(controlsVisible)
     LaunchedEffect(activePlaybackKey) {
         var lastThermal = lastThermalSeen
         var lastLine: TimeSource.Monotonic.ValueTimeMark? = null
@@ -58,7 +59,7 @@ internal fun PlayerScreenRuntime.BindEnergyLog() {
                         "video $state",
                         controller.diagnostics(),
                         // Fork (11 Dec): what the screen itself was doing since the last line.
-                        "controls ${if (controlsVisible) "shown" else "hidden"}; ${RedrawMeter.note()}",
+                        "controls ${if (controlsVisible) "shown" else "hidden"} now; ${RedrawMeter.note()}",
                         SeekPreviewOpening.current?.energyNote(),
                     ).joinToString(" | "),
                 )

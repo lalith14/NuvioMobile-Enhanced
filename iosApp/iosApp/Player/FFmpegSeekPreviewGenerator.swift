@@ -45,7 +45,6 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
     private var hardwareDecoderTried = false
     private var usingHardware = false
     private var hardwareStartError: String?
-    private var hdrLogged = false
     /// Fork: this picture-maker is using the shared libplacebo colour engine (released on close).
     private var placeboRetained = false
     private static let noPtsValue = Int64.min
@@ -1193,11 +1192,6 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
         let c1 = 3424.0 / 4096.0, c2 = 2413.0 / 4096.0 * 32.0, c3 = 2392.0 / 4096.0 * 32.0
         let p = pow(signal, 1 / m2)
         return pow(max(p - c1, 0) / (c2 - c3 * p), 1 / m1)
-    }
-
-    /// Normal-picture light (0-1) -> 8-bit gamma value, 4096 steps.
-    private static let lightToGamma: [UInt8] = (0..<4096).map { index in
-        UInt8(min(255, max(0, (pow(Double(index) / 4095, 1 / 2.2) * 255).rounded())))
     }
 
     /**
