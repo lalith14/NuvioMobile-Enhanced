@@ -563,6 +563,7 @@
 					LocalAuthentication,
 					"-framework",
 					CoreFoundation,
+					"-lresolv",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.nuvio.media;
 				HEADER_SEARCH_PATHS = (
@@ -617,6 +618,7 @@
 					LocalAuthentication,
 					"-framework",
 					CoreFoundation,
+					"-lresolv",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.nuvio.app;
 				HEADER_SEARCH_PATHS = (

@@ -1012,6 +1012,12 @@ internal fun settingsSearchEntries(
         description = stringResource(Res.string.settings_integrations_mdblist_description),
     )
     // OMDb hidden in this fork (IMDb ratings need no key).
+    addPage(
+        page = SettingsPage.WebDav,
+        key = "webdav",
+        title = stringResource(Res.string.compose_settings_page_webdav),
+        description = stringResource(Res.string.settings_integrations_webdav_description),
+    )
     if (UsenetRepository.isSupported) {
         addPage(
             page = SettingsPage.Usenet,
