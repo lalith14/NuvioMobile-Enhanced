@@ -31,6 +31,8 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
     private static let swsColorspaceItu601: Int32 = 5
     private static let swsColorspaceBt2020: Int32 = 9
     private var videoDescription: String?
+    /** Fork (12 Dec): the first frame's colour type has been checked against the header. */
+    private var colourTypeFromFrames = false
     /// Fork: the Dolby Vision profile from the file (-1 when none or not said). Profile 5 has no
     /// normal picture underneath (IPT colours that need Dolby's processing), so its pictures are made
     /// in black and white instead of green and pink.
@@ -373,6 +375,9 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
             : transfer == AVCOL_TRC_ARIB_STD_B67 ? "HLG (tone-mapped)"
             : hdrFromDolby == AVCOL_TRC_SMPTE2084 ? "HDR10/PQ from its Dolby Vision settings (the file doesn't say; tone-mapped)"
             : hdrFromDolby == AVCOL_TRC_ARIB_STD_B67 ? "HLG from its Dolby Vision settings (the file doesn't say; tone-mapped)"
+            // Fork (12 Dec): no colour type in the file's header (Dexter said "SDR" but its frames are
+            // HDR10): each picture says it, and the first one corrects this line.
+            : transfer == AVCOL_TRC_UNSPECIFIED ? "colour type not in the file header (read from the pictures)"
             : "SDR"
         dolbyVisionProfile = Self.dolbyVisionProfile(of: parameters)
         dolbyCompatibility = Self.dolbyCompatibility(of: parameters)
@@ -843,6 +848,19 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
         let scale = min(1.0, Double(maxWidth) / displayWidth)
         let targetWidth = max(2, Int32((displayWidth * scale).rounded()) & ~1)
         let targetHeight = max(2, Int32((Double(sourceHeight) * scale).rounded()) & ~1)
+        // Fork (12 Dec): the header didn't say the colour type, or said SDR while the frames are HDR
+        // (Dexter): the frames decide what the log says.
+        if let description = videoDescription, !colourTypeFromFrames {
+            colourTypeFromFrames = true
+            let frameType: String? = frame.pointee.color_trc == AVCOL_TRC_SMPTE2084 ? "HDR10/PQ"
+                : frame.pointee.color_trc == AVCOL_TRC_ARIB_STD_B67 ? "HLG" : nil
+            let unknown = "colour type not in the file header (read from the pictures)"
+            if description.contains(unknown) {
+                videoDescription = description.replacingOccurrences(of: unknown, with: (frameType.map { "\($0) (from the pictures; tone-mapped)" } ?? "SDR"))
+            } else if let frameType, description.contains(", SDR") {
+                videoDescription = description.replacingOccurrences(of: ", SDR", with: ", \(frameType) (the file header said SDR; the pictures are \(frameType); tone-mapped)")
+            }
+        }
         // Fork: no Dolby configuration in the file, but the frames carry Dolby data and there's no
         // HDR10/HLG picture underneath: that's profile 5 too.
         if dolbyVisionProfile < 0,

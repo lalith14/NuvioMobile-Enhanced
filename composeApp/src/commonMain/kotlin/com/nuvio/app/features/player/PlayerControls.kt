@@ -320,6 +320,7 @@ internal fun PlayerControlsShell(
                     onCustomizeToolbarClick = onCustomizeToolbarClick,
                     onBack = onBack,
                     modifier = Modifier
+                        .meterRedraws("top bar")
                         .align(Alignment.TopStart)
                         .fillMaxWidth()
                         .windowInsetsPadding(playerToolbarTopInsets(metrics))
@@ -389,6 +390,7 @@ internal fun PlayerControlsShell(
                             onTogglePlayback()
                         },
                         modifier = Modifier
+                            .meterRedraws("centre buttons")
                             .align(Alignment.Center)
                             .padding(bottom = centerBottomPadding)
                             .graphicsLayer { alpha = forkCentreAlpha },

@@ -19,6 +19,8 @@ internal class SeekLanding(
     val onKeyframe: Boolean = false,
     val alreadyLoaded: Boolean = false,
     val heldPictures: Int = 0,
+    /** Fork (12 Dec): the exact frame time of the pause picture you saw, when landing on it. */
+    val pauseFrameMs: Long? = null,
 ) {
     val started = TimeSource.Monotonic.markNow()
 }
@@ -61,16 +63,6 @@ private const val LandOnPictureWithinMs = 10_000L
  * more, so landing 10 s away from the finger would look like the wrong spot.
  */
 private const val LandOnFrameWithinMs = 3_000L
-
-/**
- * Fork: where to load ahead while the finger rests at [fingerMs]: the frame behind the closest saved
- * picture when it's within 3 s (so letting go there starts at once on that frame), else null.
- */
-internal fun SeekPreviewController.restLandingMs(fingerMs: Long): Long? {
-    val second = nearestSavedSecond(fingerMs) ?: return null
-    val frameMs = frameMsOf(second) ?: return null
-    return if (abs(frameMs - fingerMs) <= LandOnFrameWithinMs) frameMs else null
-}
 
 /**
  * Fork: where to land after letting go at [targetMs]: the full picture (key frame) behind the picture

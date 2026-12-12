@@ -40,6 +40,23 @@ private const val MinOffsetToTryMs = 2_000L
  * while the video started slowed everything down on 9 Dec).
  */
 private const val PerCopyLimitMs = 20_000L
+
+/**
+ * Fork (12 Dec): extra time to confirm a strong match found by the time-difference search. Dexter's
+ * copies matched 99% at 1 s apart, then ran out of the 20 s before the second moment was checked.
+ */
+private const val ConfirmExtraMs = 15_000L
+
+/** Fork (12 Dec): a comparison's time limit, which a strong match can extend. */
+private class CompareDeadline(limitMs: Long) {
+    private val started = TimeSource.Monotonic.markNow()
+    @kotlin.concurrent.Volatile
+    var limitMs: Long = limitMs
+    val passed: Boolean get() = started.elapsedNow().inWholeMilliseconds >= limitMs
+    fun extendBy(extraMs: Long) {
+        limitMs = maxOf(limitMs, started.elapsedNow().inWholeMilliseconds + extraMs)
+    }
+}
 private const val CopiesAtOnce = 2
 
 /** How many copies are tried before giving up and staying on the playing file. */
@@ -251,14 +268,18 @@ internal object SeekPreviewCopies {
                         InAppLogger.info(Tag, "$tag: stopped, no pictures of the playing file to compare with")
                         return@launch
                     }
-                    val compareWatch = launch(Dispatchers.Default) { delay(PerCopyLimitMs); source.cancel() }
-                    val result = compare(tag, source, ownPictures, lengthMs, ownDurationMs, widthPx, mark)
+                    val deadline = CompareDeadline(PerCopyLimitMs)
+                    val compareWatch = launch(Dispatchers.Default) {
+                        while (!deadline.passed) delay(250)
+                        source.cancel()
+                    }
+                    val result = compare(tag, source, ownPictures, lengthMs, ownDurationMs, widthPx, mark, deadline)
                     val compareTimedOut = !compareWatch.isActive
                     compareWatch.cancel()
                     if (result == null && found.isCompleted) {
                         InAppLogger.info(Tag, "$tag: stopped, another copy was chosen")
                     } else if (result == null && compareTimedOut) {
-                        InAppLogger.info(Tag, "$tag: comparing took over ${PerCopyLimitMs / 1000} s, skipped")
+                        InAppLogger.info(Tag, "$tag: comparing took over ${deadline.limitMs / 1000} s, skipped")
                     }
                     if (result != null && found.complete(SeekPreviewCopyMatch(candidate, source, result.first, result.second))) {
                         won = true
@@ -291,6 +312,7 @@ internal object SeekPreviewCopies {
         ownDurationMs: Long,
         widthPx: Int,
         mark: TimeSource.Monotonic.ValueTimeMark,
+        deadline: CompareDeadline,
     ): Pair<Long, Double>? {
         fun theirs(atMs: Long): DoubleArray? {
             val jpeg = runCatching {
@@ -371,6 +393,9 @@ internal object SeekPreviewCopies {
             return null
         }
         val shift = fine.first
+        // Fork (12 Dec): a strong match gets 15 s more to check the other moments.
+        deadline.extendBy(ConfirmExtraMs)
+        InAppLogger.info(Tag, "$tag: strong match at ${shift} ms: ${ConfirmExtraMs / 1000} s more to check the other moments")
         var matches = 1
         val notes = mutableListOf("${firstPic.second}s ${(fine.second * 100).toInt()}%")
         for ((check, ownSig) in own.drop(1)) {

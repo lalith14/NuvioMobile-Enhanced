@@ -94,6 +94,12 @@ private const val Tag = "Player/SeekPreview/Full"
 /** Fork: requests counted for opening a picture-maker (header and index reads). */
 private const val OpenRequests = 4
 
+/** Fork (12 Dec): a 4K film's background pictures wait at most this long for a light copy. */
+private const val CopyWaitMaxMs = 30_000L
+
+/** Fork (12 Dec): the pause-picture connection is hung up this long after the last drag. */
+private const val PauseHangUpMs = 30_000L
+
 /** Fork: requests counted for checking one lighter copy (its 5 comparison pictures). */
 private const val ChecksPerCopyRequests = 5
 
@@ -211,6 +217,10 @@ internal class SeekPreviewFullSet(
     private var pictureScale = 1.0
     @Volatile
     private var copySearching = false
+
+    /** Fork (12 Dec): when the current light-copy search started (the 4K background waits at most 30 s for it). */
+    private var copySearchMark: TimeSource.Monotonic.ValueTimeMark? = null
+    private var copyWaitOverLogged = false
     /** Fork: once a copy stopped matching and no other copy matched: no new pictures (never back to 4K). */
     @Volatile
     private var noNewPictures = false
@@ -358,6 +368,12 @@ internal class SeekPreviewFullSet(
         copyJob?.cancel()
         job?.cancel()
         job = null
+        // Fork (12 Dec): the pause-picture connection closes with the player.
+        pauseHangUp?.cancel()
+        pauseSource?.let { source ->
+            pauseSource = null
+            CoroutineScope(pauseDispatcher).launch { runCatching { source.cancel() }; runCatching { source.close() } }
+        }
     }
 
     /**
@@ -432,6 +448,66 @@ internal class SeekPreviewFullSet(
      */
     fun servesFinger(): Boolean =
         job?.isActive == true && !closed && aliveWorkers > 0 && blockedReason() == null
+
+    // ---- Fork (12 Dec): the exact picture when the finger pauses on the bar ----
+    // Its own connection to the playing file (never the light copy: a copy's timing is a little
+    // different, so its picture can't be landed on exactly). Opened at the first pause of a drag, hung
+    // up 30 s after the last drag.
+    private val pauseDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val pauseLock = Mutex()
+    private var pauseSource: SeekPreviewFrameSource? = null
+    private var pauseHangUp: Job? = null
+
+    /**
+     * Fork (12 Dec): a picture of the key frame at (or just before) [atMs] from the playing file, with
+     * that frame's exact time, or null (blocked, failed, or closed). The video can then start on exactly
+     * this frame when you let go.
+     */
+    @OptIn(ExperimentalResourceApi::class)
+    suspend fun pausePicture(atMs: Long): Pair<Long, ImageBitmap>? {
+        if (closed) return null
+        blockedReason()?.let { return null }
+        val result = withContext(pauseDispatcher) {
+            pauseLock.withLock {
+                pauseHangUp?.cancel()
+                if (closed) return@withLock null
+                val fresh = pauseSource == null
+                if (fresh) RequestBudget.add(OpenRequests)
+                RequestBudget.add(1)
+                val active = pauseSource
+                    ?: runCatching { openSeekPreviewFrameSource(url, headers) }.getOrNull()?.also { pauseSource = it }
+                    ?: return@withLock null
+                val jpeg: ByteArray? = try {
+                    active.frameJpeg(atMs.coerceAtLeast(0L), FullSetWidthPx)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    InAppLogger.warn(Tag, "pause picture at ${atMs / 1000.0}s failed: ${error.message}; reconnecting next time")
+                    pauseSource = null
+                    closeSource(active)
+                    null
+                }
+                if (jpeg == null) return@withLock null
+                val frameMs = active.lastFrameMs() ?: return@withLock null
+                Triple(frameMs, jpeg, active.lastTimings())
+            }
+        } ?: return null
+        val bitmap = withContext(decodeDispatcher) { runCatching { result.second.decodeToImageBitmap() }.getOrNull() } ?: return null
+        if (verbose) InAppLogger.debug(Tag, "pause picture: ${result.first / 1000.0}s for ${atMs / 1000.0}s" + (result.third?.let { " [$it]" } ?: ""))
+        return result.first to bitmap
+    }
+
+    /** Fork (12 Dec): the drag ended: hang up the pause-picture connection after 30 s unless another drag starts. */
+    fun pauseIdle() {
+        pauseHangUp?.cancel()
+        pauseHangUp = scope.launch {
+            delay(PauseHangUpMs)
+            pauseLock.withLock {
+                pauseSource?.let { closeSource(it) }
+                pauseSource = null
+            }
+        }
+    }
 
     private suspend fun worker(number: Int) {
         // Fork: each picture-maker takes a connection opened early, if one is left.
@@ -840,7 +916,13 @@ internal class SeekPreviewFullSet(
         val dragging = isScrubbing()
         // Fork (11 Dec, lean seek bar): a 4K film's background pictures wait for the light copy (each
         // 4K picture is about 3x the data and decoding) once the copy check has its comparison pictures.
-        if (!copy && heavyVideo == true && copySearching && !dragging && !opening && checkPicturesReady()) {
+        // Fork (12 Dec): at most 30 s: Dexter's copies were never found, and the 4K bar stayed sparse.
+        val copyWaitOver = (copySearchMark?.elapsedNow()?.inWholeMilliseconds ?: 0L) >= CopyWaitMaxMs
+        if (!copy && heavyVideo == true && copySearching && copyWaitOver && !copyWaitOverLogged) {
+            copyWaitOverLogged = true
+            InAppLogger.info(Tag, "no light copy after ${CopyWaitMaxMs / 1000} s: pictures from the 4K file meanwhile (the search carries on)")
+        }
+        if (!copy && heavyVideo == true && copySearching && !copyWaitOver && !dragging && !opening && checkPicturesReady()) {
             limit = 0
             reasons += "waiting for the light copy before more background pictures (drags still work)"
         }
@@ -896,6 +978,8 @@ internal class SeekPreviewFullSet(
     private suspend fun searchCopy(why: String, afterDrift: Boolean = false): Boolean {
         val finder = SeekPreviewCopies.finder ?: return false
         copySearching = true
+        copySearchMark = TimeSource.Monotonic.markNow()
+        copyWaitOverLogged = false
         try {
             // Fork (9 Dec): the copies are opened first (their links fetched) while the playing file's
             // comparison pictures are still being made; before, nothing started until those were ready.

@@ -82,6 +82,7 @@ internal fun SeekPreviewOverlay(
     }
     val showStrip = strip && visible
     LaunchedEffect(showStrip) {
+        controller.stripShowing = showStrip
         if (showStrip) {
             haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
             val centre = stripCentreSecond(positionMs)
@@ -287,8 +288,10 @@ private fun SeekPreviewBubble(controller: SeekPreviewController, positionMs: Lon
             }
         }
         Spacer(Modifier.height(8.dp))
+        // Fork (12 Dec): when the finger pauses, the time is the exact picture's own time (where letting go starts).
+        val pauseMs = controller.pauseFrameMs
         Text(
-            text = formatPlaybackTime(positionMs),
+            text = formatPlaybackTime(if (pauseMs >= 0L) pauseMs else positionMs),
             style = MaterialTheme.nuvioTypeScale.labelSm.copy(
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,

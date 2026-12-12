@@ -172,7 +172,8 @@ internal fun PlayerTimeline(
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Box(
-            Modifier.pointerInput(stripSlidePx) {
+            // Fork (12 Dec): counted for the energy log, to find what redraws the controls 9-33 times a second.
+            Modifier.meterRedraws("seek bar").pointerInput(stripSlidePx) {
                 // Only watches the finger (never consumes), so the bar still drags normally.
                 awaitPointerEventScope {
                     while (true) {

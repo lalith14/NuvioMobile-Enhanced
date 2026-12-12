@@ -59,6 +59,14 @@ private const val PrefetchBufferingPollMs = 500L
 
 private const val LogTag = "Player/SeekPreview"
 
+/** Fork (12 Dec): the finger must stay on the same second this long before the exact picture is made. */
+private const val PauseAfterMs = 250L
+
+/** Fork (12 Dec): letting go lands on the pause picture's own frame when it's at most this far from the finger. */
+private const val PauseLandWithinMs = 5_000L
+
+private const val MaxPausePictures = 20
+
 internal class SeekPreviewFrame(val positionMs: Long, val bitmap: ImageBitmap)
 
 @Stable
@@ -239,6 +247,66 @@ internal class SeekPreviewController(
     var isUnavailable by mutableStateOf(false)
         private set
 
+    /**
+     * Fork (12 Dec): the exact time of the picture shown when the finger paused (a key frame of the
+     * playing file), or -1. The time label shows it and letting go starts on exactly that frame.
+     */
+    var pauseFrameMs by mutableStateOf(-1L)
+        private set
+
+    /** Fork (12 Dec): true while the filmstrip is open (then there's no pause picture). */
+    var stripShowing = false
+
+    private var pauseKey = -1L
+    private var pauseJob: Job? = null
+    private val pausePictures = LinkedHashMap<Long, SeekPreviewFrame>()
+
+    /** Fork (12 Dec): where letting go at [targetMs] should start: the pause picture's own frame, or null. */
+    fun pauseLandingMs(targetMs: Long): Long? =
+        pauseFrameMs.takeIf { it >= 0L && !stripShowing && abs(it - targetMs) <= PauseLandWithinMs }
+
+    /** Fork (12 Dec): when the finger rests on one second, make the exact picture there (once per second). */
+    private fun watchForPause(positionMs: Long, durationMs: Long): Boolean {
+        val key = positionMs.coerceIn(0L, durationMs) / 1000L
+        if (key == pauseKey) return pauseFrameMs >= 0L
+        pauseKey = key
+        pauseJob?.cancel()
+        pauseFrameMs = -1L
+        val set = fullSet ?: return false
+        if (stripShowing) return false
+        pausePictures[key]?.let { saved ->
+            // Already made for this second earlier in the drag: show it at once.
+            fullSetShowJob?.cancel()
+            frame = saved
+            pauseFrameMs = if (abs(saved.positionMs - positionMs) <= PauseLandWithinMs) saved.positionMs else -1L
+            return pauseFrameMs >= 0L
+        }
+        val atMs = positionMs.coerceIn(0L, durationMs)
+        pauseJob = scope.launch {
+            delay(PauseAfterMs)
+            if (!scrubbing || pauseKey != key || stripShowing) return@launch
+            val started = TimeSource.Monotonic.markNow()
+            val made = set.pausePicture(atMs) ?: return@launch
+            val pictureFrame = SeekPreviewFrame(made.first, made.second)
+            pausePictures[key] = pictureFrame
+            while (pausePictures.size > MaxPausePictures) pausePictures.remove(pausePictures.keys.first())
+            if (!scrubbing || pauseKey != key || stripShowing) return@launch
+            fullSetShowJob?.cancel()
+            frame = pictureFrame
+            // Only landable (and its time shown) when its key frame is close to the finger; some files
+            // have key frames 10 s apart.
+            val landable = abs(made.first - atMs) <= PauseLandWithinMs
+            pauseFrameMs = if (landable) made.first else -1L
+            InAppLogger.info(
+                LogTag,
+                "finger paused at ${atMs / 1000.0}s: exact picture of ${made.first / 1000.0}s " +
+                    "(${(made.first - atMs) / 1000.0}s from the finger) in ${started.elapsedNow().inWholeMilliseconds} ms; " +
+                    if (landable) "letting go starts on that frame" else "its key frame is too far, letting go lands at the finger",
+            )
+        }
+        return false
+    }
+
     fun request(positionMs: Long, durationMs: Long) {
         if (isUnavailable || durationMs <= 0L) return
         if (openFeed() != null) {
@@ -264,6 +332,11 @@ internal class SeekPreviewController(
         // Fork: the part under your finger jumps the queue for the whole-movie pictures.
         fullSet?.focusFinger(bucket)
         noteDragPosition(bucket)
+        // Fork (12 Dec): the exact pause picture stays up while the finger is on its second.
+        if (watchForPause(positionMs, durationMs)) {
+            requests.value = null
+            return
+        }
         val cached = cache.remove(bucket)?.also { cache[bucket] = it }
         if (cached != null) {
             frame = SeekPreviewFrame(bucket, cached)
@@ -368,6 +441,13 @@ internal class SeekPreviewController(
         }
         dragLogged = false
         scrubbing = false
+        // Fork (12 Dec): forget the pause picture (the let-go has already read it).
+        pauseJob?.cancel()
+        pauseJob = null
+        pauseKey = -1L
+        pauseFrameMs = -1L
+        pausePictures.clear()
+        fullSet?.pauseIdle()
         if (feed != null) {
             feedWanted?.let { feedAnchorMs = it }
             feedWanted = null

@@ -40,7 +40,6 @@ import com.nuvio.app.features.player.seekpreview.SeekLanding
 import com.nuvio.app.features.player.seekpreview.doneReason
 import com.nuvio.app.features.player.seekpreview.landingPictureMs
 import com.nuvio.app.features.player.seekpreview.keyframeTargetMs
-import com.nuvio.app.features.player.seekpreview.restLandingMs
 import com.nuvio.app.features.player.seekpreview.rememberSeekPreviewController
 import com.nuvio.app.features.player.skip.PlayerNextEpisodeRules
 import com.nuvio.app.core.logging.InAppLogger
@@ -638,7 +637,7 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
             val reason = landing.doneReason(snapshot.positionMs, snapshot.isPlaying, snapshot.isLoading, sawLoading)
             if (reason != null) {
                 // Fork (11 Dec): how far the video is from the moment of the picture you saw (0 s = it matches).
-                val pictureFrameMs = landing.pictureMs?.let { seekPreview?.frameMsOf((it / 1000L).toInt()) }
+                val pictureFrameMs = landing.pauseFrameMs ?: landing.pictureMs?.let { seekPreview?.frameMsOf((it / 1000L).toInt()) }
                 InAppLogger.info(
                     "Player/SeekPreview",
                     "video at the new spot ${landing.started.elapsedNow().inWholeMilliseconds} ms after letting go, " +
@@ -654,29 +653,8 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
         seekPreview?.landed()
         if (seekLanding === landing) seekLanding = null
     }
-    // Fork (9 Dec): load the spot while the finger rests on the seek bar (0.8 s within the same 2 s),
-    // so letting go there plays at once. The video behind the preview moves to that spot.
-    // 0.8 s since 12 Dec (was 0.4 s): each load is a burst of 4K downloading; a short pause while
-    // dragging started 8 loads in 21 s.
-    var restPreloadMs by remember(seekPreview) { mutableStateOf<Long?>(null) }
-    val restBucket = if (isScrubbingTimeline) scrubbingPositionMs?.div(2_000L) else null
-    LaunchedEffect(restBucket) {
-        if (restBucket == null) return@LaunchedEffect
-        delay(800)
-        if (!isScrubbingTimeline || isPartyControlLocked) return@LaunchedEffect
-        val fingerMs = scrubbingPositionMs ?: return@LaunchedEffect
-        val target = seekPreview?.restLandingMs(fingerMs) ?: fingerMs
-        val already = restPreloadMs
-        if (already != null && kotlin.math.abs(already - target) < 1_500L) return@LaunchedEffect
-        if (kotlin.math.abs(playbackSnapshot.positionMs - target) < 1_500L) return@LaunchedEffect
-        restPreloadMs = target
-        InAppLogger.info(
-            "Player/SeekPreview",
-            "finger resting at ${fingerMs / 1000}s: loading that spot now (${target / 1000.0}s" +
-                (if (target != fingerMs) ", the picture's own frame" else "") + ")",
-        )
-        playerController?.seekToKeyframe(target)
-    }
+    // Fork (12 Dec): no more loading the spot while the finger rests (it moved the video behind the
+    // seek bar while you were still choosing). The video stays where it is until you let go.
     AnimatedVisibility(
         visible = (controlsVisible || folded || showParentalGuide) && !playerControlsLocked && !isInPip &&
             !(folded && isPanelOpen),
@@ -926,8 +904,6 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
             },
             onScrubFinished = { positionMs ->
                 val targetMs = if (isPartyControlLocked) ownSeekTarget(positionMs) else positionMs
-                val preloadedMs = restPreloadMs
-                restPreloadMs = null
                 if (targetMs == null) {
                     isScrubbingTimeline = false
                     scrubbingPositionMs = null
@@ -944,10 +920,13 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
                             "no picture close"
                         }) + "; that spot is " + if (alreadyLoaded) "already loaded" else "not loaded yet",
                     )
+                    // Fork (12 Dec): the exact picture shown when the finger paused: start on exactly that frame.
+                    val pauseFrameMs = if (isPartyControlLocked) null else seekPreview?.pauseLandingMs(targetMs)
                     // Fork: land on the full picture you saw (starts at once, no decoding forward).
-                    val keyframeMs = if (isPartyControlLocked) null else
-                        seekPreview?.keyframeTargetMs(targetMs, pictureMs, playbackSnapshot.positionMs)
-                    val landMs = keyframeMs ?: targetMs
+                    val keyframeMs = if (isPartyControlLocked) null else pauseFrameMs?.let { frameMs ->
+                        // The 1 ms nudge keeps the player on that very key frame whichever way it jumps.
+                        if (frameMs >= playbackSnapshot.positionMs) (frameMs - 1L).coerceAtLeast(0L) else frameMs + 1L
+                    } ?: seekPreview?.keyframeTargetMs(targetMs, pictureMs, playbackSnapshot.positionMs)
                     // Fork (12 Dec): no new seek-bar pictures until the video plays at the new spot.
                     val heldPictures = seekPreview?.holdForLanding() ?: 0
                     fun landing(atMs: Long) = SeekLanding(
@@ -956,19 +935,13 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
                         onKeyframe = keyframeMs != null,
                         alreadyLoaded = alreadyLoaded,
                         heldPictures = heldPictures,
+                        pauseFrameMs = pauseFrameMs,
                     )
-                    if (preloadedMs != null && kotlin.math.abs(preloadedMs - landMs) < 1_500L) {
-                        // Fork: already loaded there while the finger rested: no new jump.
+                    if (keyframeMs != null) {
                         InAppLogger.info(
                             "Player/SeekPreview",
-                            "let go where the finger rested: that spot was loaded at ${preloadedMs / 1000.0}s, no new jump",
-                        )
-                        seekLanding = landing(preloadedMs)
-                        finishTimelineScrub(preloadedMs)
-                    } else if (keyframeMs != null) {
-                        InAppLogger.info(
-                            "Player/SeekPreview",
-                            "landing on the picture's own frame at ${keyframeMs / 1000.0}s " +
+                            (if (pauseFrameMs != null) "landing on the exact picture you paused on" else "landing on the picture's own frame") +
+                                " at ${keyframeMs / 1000.0}s " +
                                 "(${(keyframeMs - targetMs) / 1000.0}s from your finger): starts without decoding forward",
                         )
                         seekLanding = landing(keyframeMs)

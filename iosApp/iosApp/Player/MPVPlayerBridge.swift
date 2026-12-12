@@ -723,6 +723,52 @@ final class MPVPlayerViewController: UIViewController {
      * of each drawing step (vo-passes), and the 3 biggest steps (e.g. scaling, HDR conversion), so a
      * log says what in the picture work heats the phone. Says so when the phone can't time it.
      */
+    /// Fork (12 Dec): when jumping back, says whether the spot is still kept in memory (instant) or has
+    /// to load again, so "going back feels like loading" can be checked in the log.
+    func logJumpBack(toSeconds target: Double) {
+        guard let ctx = mpv else { return }
+        let now = getDouble("time-pos")
+        guard target < now - 1 else { return }
+        var node = mpv_node()
+        guard mpv_get_property(ctx, "demuxer-cache-state", MPV_FORMAT_NODE, &node) >= 0 else { return }
+        defer { mpv_free_node_contents(&node) }
+        func child(_ parent: mpv_node, _ key: String) -> mpv_node? {
+            guard parent.format == MPV_FORMAT_NODE_MAP,
+                  let list = parent.u.list?.pointee,
+                  let keys = list.keys,
+                  let values = list.values else { return nil }
+            for index in 0..<Int(list.num) {
+                if let name = keys[index], String(cString: name) == key { return values[index] }
+            }
+            return nil
+        }
+        func number(_ value: mpv_node?) -> Double? {
+            guard let value else { return nil }
+            if value.format == MPV_FORMAT_DOUBLE { return value.u.double_ }
+            if value.format == MPV_FORMAT_INT64 { return Double(value.u.int64) }
+            return nil
+        }
+        var keptFrom = now
+        var kept = false
+        if let ranges = child(node, "seekable-ranges"), ranges.format == MPV_FORMAT_NODE_ARRAY,
+           let array = ranges.u.list?.pointee, let values = array.values {
+            for index in 0..<Int(array.num) {
+                guard let start = number(child(values[index], "start")),
+                      let end = number(child(values[index], "end")) else { continue }
+                if start <= now + 0.5 && end >= now - 0.5 { keptFrom = min(keptFrom, start) }
+                if target >= start && target <= end { kept = true }
+            }
+        }
+        let totalMb = (number(child(node, "total-bytes")) ?? 0) / 1_048_576
+        let limitMb = Double(getInt("demuxer-max-back-bytes")) / 1_048_576
+        InAppLogBridge.shared.info(
+            tag: "MPV/iOS",
+            message: String(format: "jump back %.0f s (to %.0f s): ", now - target, target) +
+                (kept ? "still kept in memory, plays at once" : "older than what's kept, has to load again") +
+                String(format: " (kept: the last %.0f s behind, %.0f MB in memory; limit behind %.0f MB)", max(0, now - keptFrom), totalMb, limitMb)
+        )
+    }
+
     func gpuPassesNote() -> String {
         guard let ctx = mpv else { return "graphics chip time: player not running" }
         var node = mpv_node()
@@ -1204,7 +1250,9 @@ final class MPVPlayerViewController: UIViewController {
     private static let demuxerMaxBytes = 64 * 1024 * 1024
 
     // Fork (9 Dec): 96 MB (was 32 MB, about 7-10 s of 4K) so jumping back up to ~30 s is instant.
-    private static let demuxerMaxBackBytes = 96 * 1024 * 1024
+    // Fork (12 Dec): 160 MB (owner: going back after watching a while felt like loading). About 30-80 s
+    // of 4K, several minutes of 1080p. The low-memory guards below still cut it when memory is short.
+    private static let demuxerMaxBackBytes = 160 * 1024 * 1024
 
     private static let constrainedDemuxerMaxBytes = 32 * 1024 * 1024
 
@@ -1651,6 +1699,7 @@ final class MPVPlayerViewController: UIViewController {
     func seekToMs(_ ms: Int64) {
         guard mpv != nil else { return }
         let seconds = Double(ms) / 1000.0
+        logJumpBack(toSeconds: seconds)
         if isRecoveringFromDeviceLoss { deviceLossResumeSeconds = max(0, seconds) }
         command("seek", args: [String(format: "%.3f", seconds), "absolute"])
     }
@@ -1660,6 +1709,7 @@ final class MPVPlayerViewController: UIViewController {
     func seekToKeyframeMs(_ ms: Int64) {
         guard mpv != nil else { return }
         let seconds = Double(ms) / 1000.0
+        logJumpBack(toSeconds: seconds)
         if isRecoveringFromDeviceLoss { deviceLossResumeSeconds = max(0, seconds) }
         command("seek", args: [String(format: "%.3f", seconds), "absolute+keyframes"])
     }
@@ -1667,6 +1717,7 @@ final class MPVPlayerViewController: UIViewController {
     func seekByMs(_ ms: Int64, exact: Bool = false) {
         guard mpv != nil else { return }
         let seconds = Double(ms) / 1000.0
+        if seconds < 0 { logJumpBack(toSeconds: max(0, getDouble("time-pos") + seconds)) }
         if isRecoveringFromDeviceLoss {
             deviceLossResumeSeconds = max(0, deviceLossResumeSeconds + seconds)
         }
