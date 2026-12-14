@@ -49,28 +49,33 @@ internal fun rememberOpenMeta(navController: NuvioNavigator): (MetaPreview) -> U
     val scope = rememberCoroutineScope()
     return { preview ->
         com.nuvio.app.features.details.DetailsWarmup.onPreviewOpening(preview) // Fork: start the backdrop before the id lookup
-        // Fork: open at once when the IMDb id is already saved on the phone ("Open titles faster").
-        val savedId = com.nuvio.app.features.details.DetailsWarmup.savedImdbId(preview.type, preview.id)
-        if (savedId != null) {
-            com.nuvio.app.features.details.OpenTiming.log("IMDb id saved on the phone, no TMDB wait")
-            navController.openPreview(preview.copy(id = savedId))
-        } else scope.launch {
-            val resolvedId = if (preview.id.startsWith("tmdb:")) {
-                val tmdbId = preview.id.removePrefix("tmdb:").toIntOrNull()
-                val resolved = tmdbId?.let {
-                    TmdbService.tmdbToImdb(
-                        tmdbId = it,
-                        mediaType = preview.type,
-                    )
-                } ?: preview.id
-                resolved
-            } else {
-                preview.id
-            }
-            com.nuvio.app.features.details.DetailsWarmup.rememberImdbId(preview.type, preview.id, resolvedId) // Fork
-            navController.openPreview(preview.copy(id = resolvedId))
-        }
+        scope.launch { navController.openMeta(preview) }
     }
+}
+
+internal suspend fun NuvioNavigator.openMeta(
+    preview: MetaPreview,
+    tmdbToImdb: suspend (tmdbId: Int, mediaType: String) -> String? = { tmdbId, mediaType ->
+        TmdbService.tmdbToImdb(tmdbId = tmdbId, mediaType = mediaType)
+    },
+) {
+    if (isShowingDetailFor(preview)) return
+    // Fork: open at once when the IMDb id is already saved on the phone ("Open titles faster").
+    val savedId = com.nuvio.app.features.details.DetailsWarmup.savedImdbId(preview.type, preview.id)
+    if (savedId != null) {
+        com.nuvio.app.features.details.OpenTiming.log("IMDb id saved on the phone, no TMDB wait")
+        openPreview(preview.copy(id = savedId))
+        return
+    }
+    val resolvedId = if (preview.id.startsWith("tmdb:")) {
+        preview.id.removePrefix("tmdb:").toIntOrNull()
+            ?.let { tmdbToImdb(it, preview.type) }
+            ?: preview.id
+    } else {
+        preview.id
+    }
+    com.nuvio.app.features.details.DetailsWarmup.rememberImdbId(preview.type, preview.id, resolvedId) // Fork
+    openPreview(preview.copy(id = resolvedId))
 }
 
 @OptIn(ExperimentalSharedTransitionApi::class)

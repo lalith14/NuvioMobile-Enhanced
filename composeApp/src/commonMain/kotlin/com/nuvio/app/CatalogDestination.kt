@@ -38,6 +38,14 @@ internal object CatalogLaunchStore {
     }
 }
 
+// Opening the title that is already on screen (e.g. from its own collection rail) would push an
+// equal DetailRoute. Nav3 then reuses the visible entry, so its guarded back handler stays spent.
+internal fun NuvioNavigator.isShowingDetailFor(meta: MetaPreview): Boolean {
+    if (ServerCatalog.collectionTarget(meta) != null) return false
+    val current = currentRoute as? DetailRoute ?: return false
+    return current.type == meta.type && current.id == meta.id
+}
+
 internal fun NuvioNavigator.openPreview(meta: MetaPreview) {
     com.nuvio.app.features.details.OpenTiming.log("IMDb id ready: ${meta.type}:${meta.id}")
     com.nuvio.app.features.details.DetailsWarmup.onPreviewOpening(meta) // Fork: backdrop for the loading screen
@@ -45,6 +53,7 @@ internal fun NuvioNavigator.openPreview(meta: MetaPreview) {
     if (collection == null) MetaDetailsRepository.load(meta.type, meta.id)
 
     if (collection == null) {
+        if (isShowingDetailFor(meta)) return
         navigate(DetailRoute(type = meta.type, id = meta.id, title = meta.name)) {
             launchSingleTop = true
         }
