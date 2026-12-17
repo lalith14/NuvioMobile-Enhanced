@@ -20,6 +20,16 @@
       "category": "entertainment",
       "versions": [
         {
+          "version": "1.1.0-beta.9",
+          "buildVersion": "167",
+          "date": "2026-12-17T05:36:16Z",
+          "localizedDescription": "What's new in this build:\n• Rebuilt with no visible changes\n\nInstall: sign it in Feather with the same certificate as your installed Nuvio and install it over the existing app (don't delete the old one).\n",
+          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-1.1.0-beta.9-167/Nuvio-IMDb-1.1.0-beta.9-167.ipa",
+          "size": 77845486,
+          "sha256": "4261075e7d229692cbbf23932e369adcc3cde700947aeb5fd5fa1fbe1f3042bb",
+          "minOSVersion": "16.1"
+        },
+        {
           "version": "1.1.0-beta.8",
           "buildVersion": "166",
           "date": "2026-12-15T00:58:38Z",
@@ -107,16 +117,6 @@
           "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-0.6.12-155/Nuvio-IMDb-0.6.12-155.ipa",
           "size": 68716681,
           "sha256": "793b768d0174901bdb0705d5899edd3e4659c6c5884e354b5984ea6972eb4a11",
-          "minOSVersion": "16.1"
-        },
-        {
-          "version": "0.6.11",
-          "buildVersion": "154",
-          "date": "2026-11-10T10:41:45Z",
-          "localizedDescription": "What's new in this build:\n• Episode ratings are now the real IMDb ratings (updated daily), including new episodes. Episodes IMDb hasn't rated yet show no rating instead of a TMDB score.\n\nSame version number as before, so Feather won't show this as an update: install it again from the source to get these changes.\n\nInstall: sign it in Feather with the same certificate as your installed Nuvio and install it over the existing app (don't delete the old one).\n",
-          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-0.6.11-154/Nuvio-IMDb-0.6.11-154.ipa",
-          "size": 68607256,
-          "sha256": "6fc14e313e46460d387f18312380837698ae77ed25233c88a8550b6ddb79f0b3",
           "minOSVersion": "16.1"
         }
       ],
