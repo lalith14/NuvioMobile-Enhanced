@@ -859,6 +859,8 @@ internal class SeekPreviewFullSet(
         SmoothnessMode.deviceReason == SmoothnessReason.LowPower -> "Low Power Mode"
         seekPreviewBatteryLow() -> "battery below 20% (not charging)"
         seekPreviewThermalLevel() >= 3 -> "the phone is very hot"
+        // Luqman (15 Dec): an iOS memory warning pauses the seek bar for 60 s.
+        SeekPreviewMemoryPressure.isActive() -> "memory is low (iOS warning, pausing 60 s)"
         !local && !DownloadNetworkGuard.transportState.value && !SmoothnessMode.seekPreviewsOnMobile -> "on mobile data (toggle off)"
         else -> null
     }

@@ -50,6 +50,7 @@ import com.nuvio.app.core.ui.themePalette
 import com.nuvio.app.core.ui.nuvioTypeScale
 import com.nuvio.app.features.player.seekpreview.SeekPreviewController
 import com.nuvio.app.features.player.seekpreview.SeekPreviewOverlay
+import com.nuvio.app.features.player.seekpreview.rememberSeekPreviewFilmstripGesture
 import com.nuvio.app.features.streams.StreamBadge
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
@@ -164,33 +165,16 @@ internal fun PlayerTimeline(
     val sliderState = remember(rangeEnd) { SliderState(trackRange = 0f..rangeEnd) }
     sliderState.value = displayedPositionMs.coerceIn(0L, durationMs).toFloat()
 
-    // Fork: slide your finger up while dragging to open the filmstrip (YouTube-style precise seeking).
-    var stripOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(isInteracting) { if (!isInteracting) stripOpen = false }
-    val stripSlidePx = with(LocalDensity.current) { 40.dp.toPx() }
-    val stripAllowed by rememberUpdatedState(seekPreview != null && enabled && durationMs > 0L)
+    val filmstrip = rememberSeekPreviewFilmstripGesture(
+        controller = seekPreview,
+        enabled = enabled && durationMs > 0L,
+        isInteracting = isInteracting,
+    )
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Box(
-            // Fork (12 Dec): counted for the energy log, to find what redraws the controls 9-33 times a second.
-            Modifier.meterRedraws("seek bar").pointerInput(stripSlidePx) {
-                // Only watches the finger (never consumes), so the bar still drags normally.
-                awaitPointerEventScope {
-                    while (true) {
-                        val down = awaitPointerEvent(PointerEventPass.Initial)
-                        val first = down.changes.firstOrNull { it.changedToDownIgnoreConsumed() } ?: continue
-                        val startY = first.position.y
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val change = event.changes.firstOrNull { it.id == first.id } ?: break
-                            if (!change.pressed) break
-                            if (!stripOpen && stripAllowed && startY - change.position.y > stripSlidePx) {
-                                stripOpen = true
-                            }
-                        }
-                    }
-                }
-            },
+            // Fork (12 Dec): counted for the energy log, to find what redraws the controls.
+            filmstrip.modifier.meterRedraws("seek bar"),
         ) {
             Slider(
                 state = sliderState,
@@ -256,7 +240,7 @@ internal fun PlayerTimeline(
                 active = isInteracting,
                 positionMs = displayedPositionMs.coerceIn(0L, durationMs),
                 durationMs = durationMs,
-                strip = stripOpen,
+                strip = filmstrip.isOpen,
                 modifier = Modifier.matchParentSize(),
             )
         }

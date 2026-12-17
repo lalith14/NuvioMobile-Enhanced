@@ -75,7 +75,7 @@ import com.nuvio.app.core.format.formatCompactReleaseDate
 import com.nuvio.app.core.format.formatReleaseDateForDisplay
 import com.nuvio.app.core.i18n.localizedSeasonEpisodeCode
 import com.nuvio.app.core.media.isEpisodicType
-import com.nuvio.app.core.ui.NuvioAnimatedWatchedBadge
+import com.nuvio.app.core.ui.NuvioAnimatedEpisodeWatchedBadges
 import com.nuvio.app.core.ui.NuvioCardDepthSurface
 import com.nuvio.app.core.ui.NuvioProgressBar
 import com.nuvio.app.core.ui.nuvio
@@ -140,6 +140,7 @@ fun DetailSeriesContent(
     episodeRatings: Map<Pair<Int, Int>, Double> = emptyMap(),
     episodeRatingsVisibility: EpisodeRatingsVisibility = EpisodeRatingsVisibility.SHOW_ALL,
     blurUnwatchedEpisodes: Boolean = false,
+    rewatchedEpisodes: Set<Pair<Int, Int>> = emptySet(),
     onEpisodeClick: ((MetaVideo) -> Unit)? = null,
     onEpisodeLongPress: ((MetaVideo) -> Unit)? = null,
     onSeasonLongPress: ((Int) -> Unit)? = null,
@@ -322,6 +323,7 @@ fun DetailSeriesContent(
                             progressByVideoId = progressByVideoId,
                             episodeRatings = episodeRatings,
                             episodeRatingsVisibility = episodeRatingsVisibility,
+                            rewatchedEpisodes = rewatchedEpisodes,
                             blurUnwatchedEpisodes = blurUnwatchedEpisodes,
                             preferredEpisodeNumber = preferredEpisodeNumberForSeason(
                                 displayedSeasonNumber = seasonForContent,
@@ -367,6 +369,7 @@ fun DetailSeriesContent(
                                         ),
                                     downloadItem = episodeDownloadFor(episode),
                                     episodeRatingsVisibility = episodeRatingsVisibility,
+                                    rewatchedEpisodes = rewatchedEpisodes,
                                     blurUnwatchedEpisodes = blurUnwatchedEpisodes,
                                     isEpisodic = meta.type.isEpisodicType(),
                                     sizing = sizing,
@@ -444,6 +447,7 @@ internal fun DetailSeriesListEpisode(
     episodeDownloadFor: (MetaVideo) -> DownloadItem?,
     episodeRatingsVisibility: EpisodeRatingsVisibility,
     blurUnwatchedEpisodes: Boolean,
+    rewatchedEpisodes: Set<Pair<Int, Int>> = emptySet(),
     onEpisodeClick: ((MetaVideo) -> Unit)?,
     onEpisodeLongPress: ((MetaVideo) -> Unit)?,
     modifier: Modifier = Modifier,
@@ -475,6 +479,7 @@ internal fun DetailSeriesListEpisode(
                 ),
             downloadItem = downloadItem,
             episodeRatingsVisibility = episodeRatingsVisibility,
+            rewatchedEpisodes = rewatchedEpisodes,
             blurUnwatchedEpisodes = blurUnwatchedEpisodes,
             isEpisodic = meta.type.isEpisodicType(),
             sizing = sizing,
@@ -876,6 +881,7 @@ private fun EpisodeHorizontalRow(
     episodeRatingsVisibility: EpisodeRatingsVisibility,
     blurUnwatchedEpisodes: Boolean,
     userRatingTargetFor: (MetaVideo) -> TrackingRatingTarget? = { null },
+    rewatchedEpisodes: Set<Pair<Int, Int>> = emptySet(),
     preferredEpisodeNumber: Int? = null,
     listState: LazyListState = rememberLazyListState(),
     highlightedKey: String? = null,
@@ -943,6 +949,7 @@ private fun EpisodeHorizontalRow(
                     ),
                 downloadItem = episodeDownloadFor?.invoke(episode),
                 episodeRatingsVisibility = episodeRatingsVisibility,
+                rewatchedEpisodes = rewatchedEpisodes,
                 blurUnwatchedEpisodes = blurUnwatchedEpisodes,
                 isEpisodic = metaType.isEpisodicType(),
                 metrics = rowMetrics,
@@ -966,6 +973,7 @@ private fun EpisodeHorizontalCard(
     downloadItem: DownloadItem? = null,
     episodeRatingsVisibility: EpisodeRatingsVisibility,
     blurUnwatchedEpisodes: Boolean,
+    rewatchedEpisodes: Set<Pair<Int, Int>> = emptySet(),
     isEpisodic: Boolean,
     metrics: EpisodeHorizontalCardMetrics,
     onClick: (() -> Unit)? = null,
@@ -1041,8 +1049,14 @@ private fun EpisodeHorizontalCard(
                 ),
         )
 
-        NuvioAnimatedWatchedBadge(
-            isVisible = isWatched,
+        // The check marks any watched episode. The rewatch marker beside it only appears when the
+        // running session has covered this exact episode.
+        val isMarkedRewatched = remember(video.season, video.episode, rewatchedEpisodes) {
+            video.seasonEpisodeKey()?.let { key -> key in rewatchedEpisodes } ?: false
+        }
+        NuvioAnimatedEpisodeWatchedBadges(
+            isWatched = isWatched,
+            isRewatched = isMarkedRewatched,
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(metrics.contentPadding),
@@ -1516,6 +1530,7 @@ private fun EpisodeListCard(
     downloadItem: DownloadItem? = null,
     episodeRatingsVisibility: EpisodeRatingsVisibility,
     blurUnwatchedEpisodes: Boolean,
+    rewatchedEpisodes: Set<Pair<Int, Int>> = emptySet(),
     isEpisodic: Boolean,
     sizing: SeriesContentSizing,
     modifier: Modifier = Modifier,
@@ -1614,8 +1629,14 @@ private fun EpisodeListCard(
                     }
                 }
 
-                NuvioAnimatedWatchedBadge(
-                    isVisible = isWatched,
+                // The check marks any watched episode. The rewatch marker beside it only appears when
+                // the running session has covered this exact episode.
+                val isMarkedRewatched = remember(video.season, video.episode, rewatchedEpisodes) {
+                    video.seasonEpisodeKey()?.let { key -> key in rewatchedEpisodes } ?: false
+                }
+                NuvioAnimatedEpisodeWatchedBadges(
+                    isWatched = isWatched,
+                    isRewatched = isMarkedRewatched,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(8.dp),

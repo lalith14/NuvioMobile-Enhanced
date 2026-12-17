@@ -266,13 +266,15 @@ private fun SeekPreviewBubble(controller: SeekPreviewController, positionMs: Lon
         ) {
             if (frame != null) {
                 // Fork: each new picture fades in over the last (no flicker, no blank frame).
+                // Luqman (15 Dec): fade only when the picture itself changes, not on every new frame
+                // record for the same picture (that flickered while dragging).
                 androidx.compose.animation.Crossfade(
-                    targetState = frame,
+                    targetState = frame.bitmap,
                     animationSpec = tween(80),
                     label = "fork_seek_preview_frame",
                 ) { shown ->
                     Image(
-                        bitmap = shown.bitmap,
+                        bitmap = shown,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
