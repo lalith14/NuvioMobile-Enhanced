@@ -471,7 +471,14 @@ struct RouteWrapper: Hashable, Identifiable {
 @MainActor
 final class TabNavigationCoordinator: ObservableObject {
     @Published var path: [RouteWrapper] = [] {
-        didSet { onPathChanged?(path.isEmpty) }
+        didSet {
+            onPathChanged?(path.isEmpty)
+            // Fork (22 Dec): a page closed (button or swipe): its glide picture can go. A moment later, so
+            // the glide back has read it first.
+            if path.count < oldValue.count {
+                DispatchQueue.main.async { PosterFlightAnimator.shared.forgetClosedPages() }
+            }
+        }
     }
     var onReturnedToRoot: (() -> Void)?
     var onPathChanged: ((Bool) -> Void)?

@@ -29,9 +29,23 @@ final class PosterFlightAnimator {
         let cardFallbackURL: String?
         /// The real poster picture it flew in with.
         var picture: UIImage?
+        /// Fork (22 Dec): whose page it is, to tell when the page is gone (also after a swipe back).
+        weak var coordinator: TabNavigationCoordinator?
     }
 
     private var flights: [UUID: Flight] = [:]
+
+    /// Fork (22 Dec): forgets the pictures of pages that are gone. Only the back button did that, so every
+    /// title left with a swipe kept its picture in memory for good. Called whenever a page closes.
+    func forgetClosedPages() {
+        let open = flights.filter { id, flight in
+            flight.coordinator?.path.contains { $0.id == id } ?? false
+        }
+        let gone = flights.count - open.count
+        guard gone > 0 else { return }
+        flights = open
+        log("back: \(gone) closed page picture\(gone == 1 ? "" : "s") released, \(open.count) kept")
+    }
     private var overlay: UIView?
 
     private let openDuration: TimeInterval = 0.40
@@ -167,7 +181,10 @@ final class PosterFlightAnimator {
         withTransaction(transaction) {
             coordinator.path.append(wrapper)
         }
-        flights[wrapper.id] = flight
+        var kept = flight
+        kept.coordinator = coordinator
+        flights[wrapper.id] = kept
+        forgetClosedPages()
         log("open: waited \(waitedMs) ms; flying the real picture (\(Int(picture.size.width))x\(Int(picture.size.height))); page pushed without the slide, poster gliding from \(Self.describe(flight.card)) to \(Self.describe(flight.target))")
         // The real picture has no corners of its own: they simply go from the card's to the page's.
         let landingCorner = flight.targetCorner

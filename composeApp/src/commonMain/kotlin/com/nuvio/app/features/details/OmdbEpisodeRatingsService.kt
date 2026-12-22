@@ -5,6 +5,7 @@ import com.nuvio.app.features.addons.httpGetText
 import com.nuvio.app.features.player.skip.SimklIdResolver
 import com.nuvio.app.features.tmdb.TmdbSettings
 import com.nuvio.app.features.tracking.TrackingAnimeIdMapper
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -54,6 +55,12 @@ internal object OmdbEpisodeRatingsService {
     private val cacheLock = Mutex()
     private var hasLoadedFromDisk = false
 
+    /** Fork (22 Dec): titles whose IMDb file couldn't be downloaded, so the next visit asks again. */
+    private val missedLock = kotlinx.atomicfu.locks.SynchronizedObject()
+    private val missedTitles = HashSet<String>()
+
+    fun missedRatings(itemId: String): Boolean = synchronized(missedLock) { itemId in missedTitles }
+
     val hasApiKey: Boolean
         get() = OmdbSettingsRepository.effectiveApiKey().isNotBlank()
 
@@ -94,6 +101,14 @@ internal object OmdbEpisodeRatingsService {
                 }
             }
             // No OMDb fallback in this fork: if the IMDb file can't be downloaded, try again later.
+        }
+        val missed = targets.filterNotNull().any { it.imdbId !in imdbAnswered }
+        synchronized(missedLock) { if (missed) missedTitles += fallbackItemId else missedTitles -= fallbackItemId }
+        if (missed) {
+            com.nuvio.app.core.logging.InAppLogger.info(
+                "ImdbRatings",
+                "${meta.name}: IMDb ratings not available right now, asking again the next time you open it",
+            )
         }
         if (ratings.isEmpty() && imdbAnswered.isEmpty()) return meta
         return meta.copy(

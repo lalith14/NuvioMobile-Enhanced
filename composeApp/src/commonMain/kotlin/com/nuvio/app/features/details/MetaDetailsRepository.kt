@@ -691,6 +691,8 @@ object MetaDetailsRepository {
             fallbackItemId = fallbackItemId,
             settings = TmdbSettingsRepository.snapshot(),
         )
+        // Fork (22 Dec): without the IMDb file this copy isn't "finished": the next visit tries again.
+        val keptFingerprint = if (OmdbEpisodeRatingsService.missedRatings(fallbackItemId)) null else settingsFingerprint
         val enrichedMeta = applyMoreLikeThisSource(
             meta = imdbRatedMeta,
             fallbackItemId = fallbackItemId,
@@ -700,12 +702,12 @@ object MetaDetailsRepository {
         cachedMetaByRequestKey[requestKey] = cachedMetaByRequestKey[requestKey]
             ?.copy(
                 metaScreenMeta = enrichedMeta,
-                metaScreenSettingsFingerprint = settingsFingerprint,
+                metaScreenSettingsFingerprint = keptFingerprint,
             )
             ?: CachedMetaEntry(
                 baseMeta = meta,
                 metaScreenMeta = enrichedMeta,
-                metaScreenSettingsFingerprint = settingsFingerprint,
+                metaScreenSettingsFingerprint = keptFingerprint,
             )
 
         return enrichedMeta

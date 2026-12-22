@@ -197,9 +197,14 @@ internal fun forkSharpPosterRequest(context: PlatformContext, posterUrl: String,
                 memoryCacheKeyExtras(mapOf(CustomPosterFallbackInterceptor.FALLBACK_URL_KEY to fallbackUrl))
             }
         }
+        // Fork (22 Dec): unpacked at the size it's shown (a 3x phone's full width). TMDB's originals are often
+        // 2000x3000, about 24 MB in memory for each title opened; this is about 10.
+        .size(SharpPosterWidthPx, SharpPosterWidthPx * 3 / 2)
         .precision(Precision.INEXACT)
         .build()
 }
+
+private const val SharpPosterWidthPx = 1320
 
 /** The page colour: the same "Dominant colour" blend the details page uses, or the theme background. */
 @Composable

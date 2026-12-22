@@ -41,6 +41,7 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -228,6 +229,7 @@ internal object DetailsWarmup {
             }
         }
     }
+    private val idsLock = kotlinx.atomicfu.locks.SynchronizedObject()
     private var saveJob: Job? = null
     private val warming = HashSet<String>()
     private val warmLimit = Semaphore(2)
@@ -235,20 +237,24 @@ internal object DetailsWarmup {
     /** The saved IMDb id for a "tmdb:" id, or null. */
     fun savedImdbId(type: String, id: String): String? {
         if (!id.startsWith("tmdb:")) return null
-        return savedIds[key(type, id)]
+        return synchronized(idsLock) { savedIds[key(type, id)] }
     }
 
     fun rememberImdbId(type: String, id: String, imdbId: String?) {
         if (!id.startsWith("tmdb:") || imdbId?.startsWith("tt") != true) return
         val key = key(type, id)
-        if (savedIds[key] == imdbId) return
-        savedIds.remove(key)
-        savedIds[key] = imdbId
-        while (savedIds.size > MaxIds) savedIds.remove(savedIds.keys.first())
-        saveJob?.cancel()
-        saveJob = scope.launch {
-            delay(2.seconds)
-            SmoothnessPlatform.saveString(IdsKey, savedIds.entries.joinToString("\n") { "${it.key}=${it.value}" })
+        // Fork (22 Dec): Home's daily rebuild saves ids from background threads while the screen reads them.
+        synchronized(idsLock) {
+            if (savedIds[key] == imdbId) return
+            savedIds.remove(key)
+            savedIds[key] = imdbId
+            while (savedIds.size > MaxIds) savedIds.remove(savedIds.keys.first())
+            saveJob?.cancel()
+            saveJob = scope.launch {
+                delay(2.seconds)
+                val text = synchronized(idsLock) { savedIds.entries.joinToString("\n") { "${it.key}=${it.value}" } }
+                SmoothnessPlatform.saveString(IdsKey, text)
+            }
         }
     }
 
@@ -256,13 +262,13 @@ internal object DetailsWarmup {
     fun warmId(type: String, id: String) {
         if (!id.startsWith("tmdb:") || !SmoothnessMode.extrasAllowed) return
         val key = key(type, id)
-        if (savedIds.containsKey(key) || !warming.add(key)) return
+        if (synchronized(idsLock) { savedIds.containsKey(key) || !warming.add(key) }) return
         val tmdbId = id.removePrefix("tmdb:").toIntOrNull() ?: return
         scope.launch {
             val imdbId = warmLimit.withPermit {
                 runCatching { TmdbService.tmdbToImdb(tmdbId = tmdbId, mediaType = type) }.getOrNull()
             }
-            if (imdbId?.startsWith("tt") == true) rememberImdbId(type, id, imdbId) else warming.remove(key)
+            if (imdbId?.startsWith("tt") == true) rememberImdbId(type, id, imdbId) else synchronized(idsLock) { warming.remove(key) }
         }
     }
 
