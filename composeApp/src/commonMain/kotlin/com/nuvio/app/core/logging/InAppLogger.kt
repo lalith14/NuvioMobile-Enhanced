@@ -33,19 +33,13 @@ data class InAppLogEntry(
  * headers, or account state are not written to disk.
  */
 object InAppLogger {
-    // Fork: keep 10,000 lines (about 1-2 MB) so a whole session can be copied.
+    // Fork: keep 10,000 lines (about 10 MB when full) so a whole session can be copied.
     val maxRetainedEntries: Int = DEFAULT_MAX_LOG_LINES
 
     private val maxLines = maxRetainedEntries
     private val _entries = MutableStateFlow<List<InAppLogEntry>>(emptyList())
-    private val _lines = MutableStateFlow<List<String>>(emptyList())
 
     val entries: StateFlow<List<InAppLogEntry>> = _entries.asStateFlow()
-
-    /**
-     * Backward-compatible text-only view for existing callers.
-     */
-    val lines: StateFlow<List<String>> = _lines.asStateFlow()
 
     fun debug(tag: String, message: String) = log(InAppLogLevel.Debug, tag, message)
     fun info(tag: String, message: String) = log(InAppLogLevel.Info, tag, message)
@@ -154,8 +148,15 @@ object InAppLogger {
             Regex("(?i)/resolve/(torbox|realdebrid|alldebrid|premiumize|debridlink|offcloud|putio|easydebrid)/([^/\\s\"]+)") to "/resolve/$1/[hidden]",
             Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}") to "[hidden-id]",
             Regex("/[A-Za-z0-9_\\-]{48,}(?:%3D|=){0,2}(?=[/?#\\s…\"]|$)") to "/[hidden]",
-            Regex("(?i)([?&](?:api_?key|apikey|token|access_token|auth|password|key)=)[^&\\s\"]+") to "$1[hidden]",
+            Regex("(?i)([?&](?:api_?key|apikey|token|access_token|auth|password|key|api_?token|api_?password|x-plex-token|passkey|secret|sig|signature)=)[^&\\s\"]+") to "$1[hidden]",
             Regex("(?i)(bearer\\s+)[A-Za-z0-9._\\-]+") to "$1[hidden]",
+            // Fork (22 Dec): sign-in tokens in three dotted parts, name:password@ in links, Real-Debrid's
+            // direct link codes, Usenet indexer keys ("&r="), and the "Basic" sign-in header.
+            Regex("eyJ[A-Za-z0-9_\\-]{8,}\\.[A-Za-z0-9_\\-]+(?:\\.[A-Za-z0-9_\\-]+)?") to "[hidden]",
+            Regex("(://)[^/\\s:@\"]+:[^/\\s@\"]+@") to "$1[hidden]@",
+            Regex("(?i)(real-debrid\\.com/d/)[A-Z0-9]+") to "$1[hidden]",
+            Regex("([?&]r=)[A-Za-z0-9]{16,}") to "$1[hidden]",
+            Regex("(?i)(basic\\s+)[A-Za-z0-9+/]{12,}={0,2}") to "$1[hidden]",
         )
     }
 
@@ -200,23 +201,14 @@ object InAppLogger {
 
     fun clear() {
         _entries.value = emptyList()
-        syncLines(emptyList())
     }
 
     private fun appendEntry(entry: InAppLogEntry) {
         _entries.update { current ->
-            val updated = if (current.size < maxLines) {
-                current + entry
-            } else {
-                current.drop(current.size - maxLines + 1) + entry
-            }
-            syncLines(updated)
-            updated
+            // Fork (22 Dec): one copy per line instead of three (a text-only list nobody used was rebuilt
+            // each time too), and a full log drops its oldest 500 at once.
+            if (current.size < maxLines) current + entry else current.drop(current.size - maxLines + 500) + entry
         }
-    }
-
-    private fun syncLines(entries: List<InAppLogEntry>) {
-        _lines.value = entries.map { it.line }
     }
 
     private fun deriveCategory(tag: String): String {
