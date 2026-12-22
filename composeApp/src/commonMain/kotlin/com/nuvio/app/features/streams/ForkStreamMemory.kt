@@ -141,21 +141,31 @@ internal object ForkConnectionSpeed {
     }
 }
 
-private val forkFileLine = Regex("[^\\n]*\\.(mkv|mp4|avi|m2ts|webm)(?![a-z0-9])", RegexOption.IGNORE_CASE)
-private val forkFileEnding = Regex("\\.(mkv|mp4|avi|m2ts|webm)$")
-private val forkNotLetters = Regex("[^a-z0-9]+")
+private val forkFileEndings = listOf(".mkv", ".mp4", ".avi", ".m2ts", ".webm")
+
+/** The first line of [text] that names a video file, up to its ending. */
+private fun forkFileLine(text: String): String? = text.split('\n').firstNotNullOfOrNull { line ->
+    val lower = line.lowercase()
+    forkFileEndings.maxOf { ending ->
+        var at = lower.lastIndexOf(ending)
+        while (at >= 0 && at + ending.length < lower.length && ForkWords.isPlain(lower[at + ending.length])) {
+            at = if (at == 0) -1 else lower.lastIndexOf(ending, at - 1)
+        }
+        if (at < 0) -1 else at + ending.length
+    }.takeIf { it > 0 }?.let { line.take(it) }
+}
 
 /** Fork: the file name a stream plays (from the addon's text), or null when it doesn't say. */
 internal fun forkFileName(stream: StreamItem): String? =
     listOfNotNull(stream.description, stream.title, stream.name, stream.behaviorHints.filename)
-        .firstNotNullOfOrNull { text -> forkFileLine.find(text)?.value }
+        .firstNotNullOfOrNull { text -> forkFileLine(text) }
         ?.trim()
 
 /** Fork: the same file whatever addon or account lists it: file name + size to 0.1 GB. */
 internal fun forkFileKey(stream: StreamItem): String? {
     // Fork (22 Dec): without the ending: Comet often leaves it out.
     val name = (forkFileName(stream) ?: stream.behaviorHints.filename)?.trim()?.lowercase()
-        ?.replace(forkFileEnding, "")?.replace(forkNotLetters, "")?.takeIf { it.length >= 12 } ?: return null
+        ?.let { ForkWords.withoutEnding(it, forkFileEndings) }?.filter(ForkWords::isPlain)?.takeIf { it.length >= 12 } ?: return null
     val size = SmartStreamQuality.cached(stream).sizeBytes?.let { (it * 10 + SmartGigabyte / 2) / SmartGigabyte }
     return "${name.take(160)}|${min(size ?: 0L, 9_999L)}"
 }

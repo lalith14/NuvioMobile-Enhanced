@@ -43,8 +43,12 @@ internal data class ForkReleaseGroup(val name: String, val trust: ForkGroupTrust
         )
 
         /** Only a line that reads like a release name (a resolution or codec before the group) counts. */
-        private val releaseWords = Regex("(?<![a-z0-9])(2160p|1080p|1080i|720p|480p|4k|x26[45]|h[ .]?26[45]|hevc|avc|av1)(?![a-z0-9])")
-        private val fileEnd = Regex("\\.(mkv|mp4|avi|m4v|m2ts|ts)$")
+        private val releaseWords = ForkWords(
+            "2160p", "1080p", "1080i", "720p", "480p", "4k", "x264", "x265", "h264", "h265", "h 264", "h 265", "h.264", "h.265",
+            "hevc", "avc", "av1",
+        )
+        private const val MaxTail = 48
+        private val fileEnd = listOf(".mkv", ".mp4", ".avi", ".m4v", ".m2ts", ".ts")
 
         /** Tags a site adds after the group: "-NTb[TGx]", "-FLUX[rarbg]". */
         private val siteTag = Regex("(?<=[a-z0-9])\\s?\\[[^\\[\\]]*]$")
@@ -56,9 +60,9 @@ internal data class ForkReleaseGroup(val name: String, val trust: ForkGroupTrust
         /** The known group in the addon's texts (lowercase, line breaks kept), or null. */
         fun read(texts: String): ForkReleaseGroup? {
             for (line in texts.lineSequence()) {
-                val name = line.trim().replace(fileEnd, "").trim()
+                val name = ForkWords.withoutEnding(line.trim(), fileEnd).trim()
                 if (name.length < 12) continue
-                val found = known(name) ?: known(name.replace(siteTag, "").trim())
+                val found = known(name) ?: if (name.endsWith(']')) known(name.replace(siteTag, "").trim()) else null
                 if (found != null) return found
             }
             return null
@@ -69,8 +73,10 @@ internal data class ForkReleaseGroup(val name: String, val trust: ForkGroupTrust
         }
 
         private fun groupIn(name: String, pattern: Regex): ForkReleaseGroup? {
-            val match = pattern.find(name) ?: return null
-            if (!releaseWords.containsMatchIn(name.substring(0, match.range.first))) return null
+            // The group stands at the end: searching the whole name for it took most of the time.
+            val from = (name.length - MaxTail).coerceAtLeast(0)
+            val match = pattern.find(name.substring(from)) ?: return null
+            if (!releaseWords.containsMatchIn(name.substring(0, from + match.range.first))) return null
             val group = match.groupValues[1]
             val trust = when (group) {
                 in top -> ForkGroupTrust.TOP

@@ -104,6 +104,7 @@ internal fun rememberSmartStreams(
         listState, allState, settings, device, debridEnabled, isEpisode, titleInfo, badSources,
     ) {
         if (allState.isAnyLoading) delay(SmartStreamsLoadingDebounceMs)
+        SmartStreamRanking.prepare(allState)
         value = withContext(SmartStreamRanking.dispatcher) {
             listState.selectedFilter to SmartStreamRanking.compute(
                 listState = listState,
@@ -1053,6 +1054,7 @@ internal fun SmartFiltersEmptyBlock(modifier: Modifier = Modifier) {
 
 internal fun LazyListScope.smartSortedStreamSection(
     streams: List<StreamItem>,
+    bestStream: StreamItem?,
     notes: Map<StreamItem, List<SmartNote>>,
     onWifi: Boolean,
     debridEnabled: Boolean,
@@ -1084,7 +1086,9 @@ internal fun LazyListScope.smartSortedStreamSection(
             showFileSizeBadges = showFileSizeBadges,
             showAddonLogo = showAddonLogo,
             badgePlacement = badgePlacement,
-            // Fork (22 Dec, owner): no highlighted "Best match" card: "Play best" above the list is that file.
+            isCurrent = stream == bestStream,
+            currentLabel = if (stream == bestStream) stringResource(Res.string.smart_streams_best_match) else null,
+            showLastUsedWhenCurrent = true,
             note = notes[stream]?.takeIf { it.isNotEmpty() }?.let { forkNoteText(it, onWifi) },
             onClick = {
                 if (isSelectable) {

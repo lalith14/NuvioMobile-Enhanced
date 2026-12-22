@@ -3,9 +3,13 @@ package com.nuvio.app.features.streams
 import com.nuvio.app.core.logging.InAppLogger
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlin.math.log2
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.time.TimeSource
 
 internal data class SmartRankedStream(
     val stream: StreamItem,
@@ -513,6 +517,32 @@ internal object SmartStreamRanking {
             best.info.instant == SmartInstant.YES &&
             (best.info.resolution?.lines ?: 0) >= minOf(target.lines, device.maxComfortableLines)
         return SmartAutoPlayRanking(ranked = ranked, goodEnough = goodEnough)
+    }
+
+    /** Files read at the same time: the phone's fast cores, and one left for the screen. */
+    private const val Readers = 3
+
+    /**
+     * Fork (23 Dec): reads the names of all files, several at a time, before they are sorted ([compute] then
+     * finds them read). Stops at once when a newer list is waiting: before, a reading that nobody needed any
+     * more ran to its end first.
+     */
+    suspend fun prepare(state: StreamsUiState) {
+        val streams = state.groups.flatMap { it.streams }
+        val start = TimeSource.Monotonic.markNow()
+        val before = SmartStreamQuality.readCount
+        coroutineScope {
+            repeat(Readers) { reader ->
+                launch(Dispatchers.Default) {
+                    for (at in reader until streams.size step Readers) {
+                        ensureActive()
+                        SmartStreamQuality.cached(streams[at])
+                    }
+                }
+            }
+        }
+        val read = SmartStreamQuality.readCount - before
+        if (read > 0) InAppLogger.info("Streams/Sort", "read $read file names in ${start.elapsedNow().inWholeMilliseconds} ms")
     }
 
     fun compute(

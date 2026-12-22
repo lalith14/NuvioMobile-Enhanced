@@ -87,28 +87,33 @@ internal object SmartLanguageReader {
         }
         val spoken = withoutSubtitles(raw)
         // Fork: "+" and "&" join languages too ("Tam+Hin+Tel+Mal+Kan").
-        fun words(text: String) = text.split(wordBreaks).filter { it.isNotEmpty() }
+        fun words(text: String) = buildList {
+            var start = 0
+            for (at in 0..text.length) {
+                if (at < text.length && !isWordBreak(text[at])) continue
+                if (at > start) add(text.substring(start, at))
+                start = at + 1
+            }
+        }
         val before = words(ForkTitleWords.beforeMarker(spoken))
         val after = words(ForkTitleWords.afterTitle(spoken))
         before.forEach { token -> if (token !in plainWords) tokenCodes[token]?.let(codes::add) }
         after.forEach { token -> tokenCodes[token]?.let(codes::add) }
         // Fork (11 Dec): lists of short codes ("SK,CZ,EN", "IT+EN+FR+DE", "ITA-ENG", "HUN.ENG"): read
         // only when 2+ language codes stand next to each other, so single words ("It", "De") don't count.
-        languageList.findAll(spoken).forEach { match ->
+        shortWordLists(spoken) { parts ->
             val run = mutableListOf<String>()
             fun flush() {
                 if (run.size >= 2) run.forEach { part -> (tokenCodes[part] ?: part.takeIf { it in listCodes })?.let(codes::add) }
                 run.clear()
             }
-            match.value.split('+', '/', ',', '&', '.', '-').forEach { part ->
-                if (part in listCodes || part in tokenCodes) run += part else flush()
-            }
+            parts.forEach { part -> if (part in listCodes || part in tokenCodes) run += part else flush() }
             flush()
         }
         // Fork (22 Dec): addons use India's flag for Tamil, Telugu, Malayalam... too. It means Hindi only
         // when no other Indian language is written and the title isn't in one.
-        flagCodes.forEach { (flag, code) ->
-            if (flag != IndiaFlag && spoken.contains(flag)) codes += code
+        if (FlagStart in spoken) {
+            flagCodes.forEach { (flag, code) -> if (flag != IndiaFlag && spoken.contains(flag)) codes += code }
         }
         if (spoken.contains(IndiaFlag) && codes.none { it in indianLanguages }) {
             codes += originalLanguage?.takeIf { it in indianLanguages } ?: "hi"
@@ -117,9 +122,12 @@ internal object SmartLanguageReader {
         return SmartStreamLanguages(codes = codes, multiAudio = multi)
     }
 
+    /** The first half of every flag letter. */
+    private const val FlagStart = '\uD83C'
     private const val IndiaFlag = "🇮🇳"
     private val indianLanguages = setOf("hi", "ta", "te", "ml", "kn", "bn", "mr", "pa", "gu")
-    private val wordBreaks = Regex("[\\s._\\-\\[\\]()|/,:+&]+")
+    private fun isWordBreak(char: Char): Boolean = !ForkWords.isPlain(char) && char < '\u0080' && char in WordBreaks
+    private const val WordBreaks = " .-/\n[](),_|:+&\t\r\u000B\u000C"
 
     /** Codes that are also ordinary words or names; not trusted inside a title. */
     private val plainWords = setOf(
@@ -133,21 +141,54 @@ internal object SmartLanguageReader {
     }
     // "eng subs", "eng+fre subs", "multi.subs", "esubs"
     private val subsAfter: Regex by lazy {
-        Regex("(?<![\\p{L}\\p{N}])$languageWord(?:\\s?[+,&/]\\s?$languageWord)*[ ._\\-]{0,2}sub(?:s|bed|titles?|titled|bes)?(?![\\p{L}\\p{N}])")
+        Regex("$languageWord(?:\\s?[+,&/]\\s?$languageWord)*[ ._\\-]{0,2}sub(?:s|bed|titles?|titled|bes)?(?![\\p{L}\\p{N}])")
     }
     // "subs: english, french", "subtitles - eng / fre", "sub.ita"
     private val subsBefore: Regex by lazy {
         Regex(
-            "(?<![\\p{L}\\p{N}])(?:sub(?:s|titles?)?\\s?[:\\-]\\s?$languageWord(?:[ ,/+&.|]+$languageWord)*|sub[ .]$languageWord)(?![\\p{L}\\p{N}])",
+            "(?:sub(?:s|titles?)?\\s?[:\\-]\\s?$languageWord(?:[ ,/+&.|]+$languageWord)*|sub[ .]$languageWord)(?![\\p{L}\\p{N}])",
         )
     }
 
     private fun withoutSubtitles(raw: String): String {
         if (!raw.contains("sub")) return raw
-        return raw.replace(subsAfter, " ").replace(subsBefore, " ")
+        val last = raw.lastIndexOf("sub")
+        val rest = ForkWords.replaceAtWordStarts(raw, subsAfter) { it < last && raw[it] in 'a'..'z' || raw[it] == '2' }
+        return ForkWords.replaceAtWordStarts(rest, subsBefore) { rest.startsWith("sub", it) }
     }
 
-    private val languageList = Regex("(?<![a-z0-9])[a-z]{2,3}(?:[+/,&.\\-][a-z]{2,3})+(?![a-z0-9])")
+    /** Where the word of 2 or 3 letters at [start] ends, or -1. */
+    private fun shortWordEnd(text: String, start: Int): Int {
+        var end = start
+        while (end < text.length && text[end] in 'a'..'z') end++
+        return if (end - start in 2..3 && (end == text.length || !ForkWords.isPlain(text[end]))) end else -1
+    }
+
+    /** Two or more words of 2 or 3 letters joined by "+", "/", ",", "&", "." or "-": "ita-eng", "sk,cz,en". */
+    private inline fun shortWordLists(text: String, found: (List<String>) -> Unit) {
+        var at = 0
+        while (at < text.length) {
+            if (text[at] !in 'a'..'z' || (at > 0 && ForkWords.isPlain(text[at - 1]))) {
+                at++
+                continue
+            }
+            var end = shortWordEnd(text, at)
+            if (end < 0) {
+                at++
+                continue
+            }
+            val parts = mutableListOf(text.substring(at, end))
+            while (end + 1 < text.length && text[end] in "+/,&.-") {
+                val next = shortWordEnd(text, end + 1)
+                if (next < 0) break
+                parts += text.substring(end + 1, next)
+                end = next
+            }
+            if (parts.size >= 2) found(parts)
+            at = end
+        }
+    }
+
     private val listCodes = setOf(
         "en", "it", "fr", "de", "es", "pt", "ru", "uk", "pl", "cs", "sk", "hu", "ro", "nl", "sv", "da", "no", "fi",
         "tr", "el", "he", "ar", "hi", "ta", "te", "ml", "kn", "bn", "ja", "ko", "zh", "th", "vi", "id", "ms",

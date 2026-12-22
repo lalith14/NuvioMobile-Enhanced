@@ -26,8 +26,7 @@ internal object ForkSameFile {
 
     private const val GiB = 1_073_741_824.0
     private const val MinExactBytes = 50_000_000L
-    private val hash40 = Regex("(?<![a-z0-9])[a-f0-9]{40}(?![a-z0-9])")
-    private val extension = Regex("\\.(mkv|mp4|avi|m2ts|ts|webm|mov)$")
+    private val extension = listOf(".mkv", ".mp4", ".avi", ".m2ts", ".ts", ".webm", ".mov")
     private val notWord = Regex("[^\\p{L}\\p{N}]+")
     private val lastGroup = Regex("-\\s*([a-z0-9]{2,20})[\\s)\\]]*$")
     private val notGroups = setOf(
@@ -42,7 +41,7 @@ internal object ForkSameFile {
         val size: Long? = info.sizeBytes?.takeIf { it > 0 }
         val hash: String? = torrentId(stream)
         private val rawNames: List<String> = releaseNames(stream)
-        val names: Set<String> = rawNames.map { it.replace(notWord, "") }.filterTo(HashSet()) { it.length >= 12 }
+        val names: Set<String> = rawNames.map { name -> name.filter(Char::isLetterOrDigit) }.filterTo(HashSet()) { it.length >= 12 }
         val group: String? = rawNames.firstNotNullOfOrNull { name ->
             lastGroup.find(name)?.groupValues?.get(1)?.takeUnless { it in notGroups || it.all(Char::isDigit) }
         }
@@ -54,14 +53,14 @@ internal object ForkSameFile {
     /** The torrent behind a stream: stated, or in Comet's binge group, or in the link of either addon. */
     fun torrentId(stream: StreamItem): String? {
         (stream.infoHash ?: stream.clientResolve?.infoHash)?.trim()?.lowercase()?.takeIf { it.length >= 32 }?.let { return it }
-        stream.behaviorHints.bingeGroup?.lowercase()?.let { hash40.find(it)?.value }?.let { return it }
-        return stream.url?.substringBefore('?')?.lowercase()?.let { hash40.findAll(it).lastOrNull()?.value }
+        stream.behaviorHints.bingeGroup?.lowercase()?.let { ForkWords.torrentId(it, last = false) }?.let { return it }
+        return stream.url?.substringBefore('?')?.lowercase()?.let { ForkWords.torrentId(it, last = true) }
     }
 
     private fun releaseNames(stream: StreamItem): List<String> {
         val firstLines = listOfNotNull(stream.description, stream.title).mapNotNull { text -> text.lineSequence().firstOrNull { it.isNotBlank() } }
         return (listOfNotNull(stream.behaviorHints.filename, stream.clientResolve?.filename, forkFileName(stream)) + firstLines)
-            .map { it.trim().lowercase().substringAfterLast('/').replace(extension, "") }
+            .map { ForkWords.withoutEnding(it.trim().lowercase().substringAfterLast('/'), extension) }
             .distinct()
     }
 
