@@ -78,6 +78,8 @@ internal fun StreamCard(
     isCurrent: Boolean = false,
     currentLabel: String? = null,
     outlined: Boolean = false,
+    /** Fork (22 Dec): a short reason for its place in the list ("Original audio · fits your Wi-Fi"). */
+    note: String? = null,
 ) {
     val partyLabel = if (isCurrent) null else LocalStreamHighlight.current(stream)
     val lastUsed = !isCurrent && LocalLastUsedStream.current(stream)
@@ -179,6 +181,21 @@ internal fun StreamCard(
                         shadow = streamGlassTextShadow(),
                     ),
                     color = Color.White,
+                )
+            }
+
+            if (!note.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = note,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        shadow = streamGlassTextShadow(),
+                    ),
+                    color = Color.White.copy(alpha = 0.72f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 

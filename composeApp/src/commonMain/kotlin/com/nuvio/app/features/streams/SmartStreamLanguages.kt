@@ -73,19 +73,28 @@ internal object SmartLanguageReader {
 
     private val multiTokens = setOf("multi", "dual", "multiaudio", "dualaudio")
 
-    fun read(raw: String, text: String, parsedLanguages: List<String>): SmartStreamLanguages {
+    /**
+     * Fork (22 Dec, rebuilt): [raw] is lowercase, one addon text per line, without the title's own words.
+     * Subtitle words are taken out first ("Eng.Subs", "Sub ITA", "Subs: English, French": before, they
+     * counted as audio). Short codes that are also plain words ("dan", "rum", "no") only count after the
+     * year / SxxEyy, or next to another language.
+     */
+    fun read(raw: String, parsedLanguages: List<String>, originalLanguage: String? = null): SmartStreamLanguages {
         val codes = linkedSetOf<String>()
         parsedLanguages.forEach { language ->
             val key = language.trim().lowercase()
             (tokenCodes[key] ?: key.takeIf { it.length == 2 })?.let(codes::add)
         }
-        flagCodes.forEach { (flag, code) -> if (raw.contains(flag)) codes += code }
+        val spoken = withoutSubtitles(raw)
         // Fork: "+" and "&" join languages too ("Tam+Hin+Tel+Mal+Kan").
-        val tokens = text.split(' ', '+', '&').filter { it.isNotBlank() }
-        tokens.forEach { token -> tokenCodes[token]?.let(codes::add) }
+        fun words(text: String) = text.split(wordBreaks).filter { it.isNotEmpty() }
+        val before = words(ForkTitleWords.beforeMarker(spoken))
+        val after = words(ForkTitleWords.afterTitle(spoken))
+        before.forEach { token -> if (token !in plainWords) tokenCodes[token]?.let(codes::add) }
+        after.forEach { token -> tokenCodes[token]?.let(codes::add) }
         // Fork (11 Dec): lists of short codes ("SK,CZ,EN", "IT+EN+FR+DE", "ITA-ENG", "HUN.ENG"): read
         // only when 2+ language codes stand next to each other, so single words ("It", "De") don't count.
-        languageList.findAll(raw).forEach { match ->
+        languageList.findAll(spoken).forEach { match ->
             val run = mutableListOf<String>()
             fun flush() {
                 if (run.size >= 2) run.forEach { part -> (tokenCodes[part] ?: part.takeIf { it in listCodes })?.let(codes::add) }
@@ -96,8 +105,46 @@ internal object SmartLanguageReader {
             }
             flush()
         }
-        val multi = tokens.any { it in multiTokens }
+        // Fork (22 Dec): addons use India's flag for Tamil, Telugu, Malayalam... too. It means Hindi only
+        // when no other Indian language is written and the title isn't in one.
+        flagCodes.forEach { (flag, code) ->
+            if (flag != IndiaFlag && spoken.contains(flag)) codes += code
+        }
+        if (spoken.contains(IndiaFlag) && codes.none { it in indianLanguages }) {
+            codes += originalLanguage?.takeIf { it in indianLanguages } ?: "hi"
+        }
+        val multi = (before + after).any { it in multiTokens }
         return SmartStreamLanguages(codes = codes, multiAudio = multi)
+    }
+
+    private const val IndiaFlag = "🇮🇳"
+    private val indianLanguages = setOf("hi", "ta", "te", "ml", "kn", "bn", "mr", "pa", "gu")
+    private val wordBreaks = Regex("[\\s._\\-\\[\\]()|/,:+&]+")
+
+    /** Codes that are also ordinary words or names; not trusted inside a title. */
+    private val plainWords = setOf(
+        "dan", "ron", "rum", "nor", "mal", "kan", "hin", "fin", "por", "pol", "tha", "vie", "ind", "spa", "ara", "tel",
+        "tam", "tur", "nordic", "dual", "multi", "ell", "deu", "may", "slo", "cz", "latino", "thai",
+    )
+
+    private val languageWord: String by lazy {
+        "(?:" + (tokenCodes.keys + listOf("multi", "msub", "en", "fr", "it", "es", "de")).sortedByDescending { it.length }
+            .joinToString("|") { Regex.escape(it) } + ")"
+    }
+    // "eng subs", "eng+fre subs", "multi.subs", "esubs"
+    private val subsAfter: Regex by lazy {
+        Regex("(?<![\\p{L}\\p{N}])$languageWord(?:\\s?[+,&/]\\s?$languageWord)*[ ._\\-]{0,2}sub(?:s|bed|titles?|titled|bes)?(?![\\p{L}\\p{N}])")
+    }
+    // "subs: english, french", "subtitles - eng / fre", "sub.ita"
+    private val subsBefore: Regex by lazy {
+        Regex(
+            "(?<![\\p{L}\\p{N}])(?:sub(?:s|titles?)?\\s?[:\\-]\\s?$languageWord(?:[ ,/+&.|]+$languageWord)*|sub[ .]$languageWord)(?![\\p{L}\\p{N}])",
+        )
+    }
+
+    private fun withoutSubtitles(raw: String): String {
+        if (!raw.contains("sub")) return raw
+        return raw.replace(subsAfter, " ").replace(subsBefore, " ")
     }
 
     private val languageList = Regex("(?<![a-z0-9])[a-z]{2,3}(?:[+/,&.\\-][a-z]{2,3})+(?![a-z0-9])")
@@ -153,6 +200,33 @@ internal object SmartTitleLanguage {
         this.season = season
         this.episode = episode
     }
+
+    private var wordsFor: String? = null
+    private var savedWords: ForkTitleWords = ForkTitleWords.None
+
+    /** Fork (22 Dec): the title's and episode's own words, kept out of the reading of file names. */
+    fun words(): ForkTitleWords {
+        val s = season
+        val e = episode
+        val asked = "$type|$metaId|$s|$e"
+        val saved = savedWords
+        if (wordsFor == asked && saved !== ForkTitleWords.None) return saved
+        val meta = meta()
+        val next = if (meta == null) {
+            ForkTitleWords.None
+        } else {
+            val episodeName = if (s != null && e != null) meta.videos.firstOrNull { it.season == s && it.episode == e }?.title else null
+            ForkTitleWords(
+                names = listOfNotNull(meta.name, episodeName?.takeUnless(plainEpisodeName::matches)).filter { it.isNotBlank() },
+                originalLanguage = meta.language?.let(SmartLanguageReader::codeOf),
+            )
+        }
+        savedWords = next
+        wordsFor = asked
+        return next
+    }
+
+    private val plainEpisodeName = Regex("(?i)\\s*(episode|ep\\.?)?\\s*\\d+\\s*")
 
     private fun meta(): com.nuvio.app.features.details.MetaDetails? {
         val t = type ?: return null

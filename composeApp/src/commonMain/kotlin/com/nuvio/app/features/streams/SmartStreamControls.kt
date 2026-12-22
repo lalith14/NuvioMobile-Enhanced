@@ -94,12 +94,14 @@ internal fun rememberSmartStreams(
     val device = remember(onWifi) { currentSmartDeviceProfile() }
     // Fork (11 Dec): sort again when the title's language and length arrive.
     val titleInfo by SmartTitleLanguage.changes.collectAsStateWithLifecycle()
+    // Fork (22 Dec): and when a file was marked as playing badly (or forgiven).
+    val badSources by ForkBadSources.changes.collectAsStateWithLifecycle()
     DisposableEffect(Unit) {
         onDispose { SmartStreamSettingsRepository.onStreamsScreenClosed() }
     }
     val computed by produceState<Pair<String?, SmartStreamsResult>?>(
         initialValue = null,
-        listState, allState, settings, device, debridEnabled, isEpisode, titleInfo,
+        listState, allState, settings, device, debridEnabled, isEpisode, titleInfo, badSources,
     ) {
         if (allState.isAnyLoading) delay(SmartStreamsLoadingDebounceMs)
         value = withContext(SmartStreamRanking.dispatcher) {
@@ -682,6 +684,8 @@ private fun SmartSortSheet(state: SmartStreamsState, onDismiss: () -> Unit) {
             }
         }
         GroupCard {
+            DubsFirstRow(state.settings)
+            GroupDivider()
             SwitchRow(
                 title = stringResource(Res.string.smart_streams_remember),
                 subtitle = stringResource(Res.string.smart_streams_remember_description),
@@ -689,6 +693,38 @@ private fun SmartSortSheet(state: SmartStreamsState, onDismiss: () -> Unit) {
                 onCheckedChange = { checked -> SmartStreamSettingsRepository.update { it.copy(rememberChoices = checked) } },
             )
         }
+    }
+}
+
+/** Fork (22 Dec): foreign films and anime in their own language, or dubbed. */
+@Composable
+private fun DubsFirstRow(settings: SmartStreamSettings) {
+    SwitchRow(
+        title = "Dubs first",
+        subtitle = "Foreign films and anime: put versions dubbed in your language above the original audio.",
+        checked = settings.dubsFirst,
+        onCheckedChange = { checked ->
+            SmartStreamSettingsRepository.update { it.copy(dubsFirst = checked) }
+            com.nuvio.app.core.logging.InAppLogger.info("Streams/Sort", "Dubs first turned ${if (checked) "on" else "off"}")
+        },
+    )
+}
+
+/** Fork (22 Dec): the reasons under a stream, in plain words. */
+internal fun forkNoteText(notes: List<SmartNote>, onWifi: Boolean): String = notes.joinToString(" · ") { note ->
+    val connection = if (onWifi) "Wi-Fi" else "mobile data"
+    when (note) {
+        SmartNote.ORIGINAL_AUDIO -> "Original audio"
+        SmartNote.DUB -> "Dubbed"
+        SmartNote.YOUR_AUDIO -> "Your language"
+        SmartNote.OTHER_LANGUAGE -> "Another language"
+        SmartNote.FITS -> "Fits your $connection"
+        SmartNote.NEEDS_FASTER -> "Needs faster $connection"
+        SmartNote.TOO_HEAVY -> "Heavy for this phone"
+        SmartNote.SQUEEZED -> "Very small for 4K"
+        SmartNote.FAILED_BEFORE -> "Didn't start last time"
+        SmartNote.SLOW_BEFORE -> "Kept buffering last time"
+        SmartNote.NOT_READY -> "Not ready yet"
     }
 }
 
@@ -836,6 +872,8 @@ internal fun SmartStreamPreferencesSheet(onDismiss: () -> Unit) {
                     modifier = Modifier.width(180.dp),
                 )
             }
+            GroupDivider()
+            DubsFirstRow(settings)
             GroupDivider()
             SwitchRow(
                 title = stringResource(Res.string.smart_streams_remember),
@@ -1011,6 +1049,8 @@ internal fun SmartFiltersEmptyBlock(modifier: Modifier = Modifier) {
 internal fun LazyListScope.smartSortedStreamSection(
     streams: List<StreamItem>,
     bestStream: StreamItem?,
+    notes: Map<StreamItem, List<SmartNote>>,
+    onWifi: Boolean,
     debridEnabled: Boolean,
     appendInstantServiceToDefaultName: Boolean,
     showFileSizeBadges: Boolean,
@@ -1042,6 +1082,7 @@ internal fun LazyListScope.smartSortedStreamSection(
             badgePlacement = badgePlacement,
             isCurrent = stream == bestStream,
             currentLabel = if (stream == bestStream) stringResource(Res.string.smart_streams_best_match) else null,
+            note = notes[stream]?.takeIf { it.isNotEmpty() }?.let { forkNoteText(it, onWifi) },
             onClick = {
                 if (isSelectable) {
                     onStreamSelected(stream, resumePositionMs, resumeProgressFraction)

@@ -556,6 +556,8 @@ private fun MobileStreamsLayout(
                         uiState = smartStreams?.result?.listState ?: listUiState.uiState,
                         smartStreams = smartStreams?.result?.sortedStreams,
                         bestStream = smartStreams?.result?.best?.stream,
+                        smartNotes = smartStreams?.result?.notes.orEmpty(),
+                        onWifi = smartStreams?.device?.onWifi ?: true,
                         debridEnabled = debridEnabled,
                         appendInstantServiceToDefaultName = appendInstantServiceToDefaultName,
                         onStreamSelected = onStreamSelected,
@@ -798,6 +800,8 @@ internal fun StreamList(
     modifier: Modifier = Modifier,
     smartStreams: List<StreamItem>? = null,
     bestStream: StreamItem? = null,
+    smartNotes: Map<StreamItem, List<SmartNote>> = emptyMap(),
+    onWifi: Boolean = true,
     header: (@Composable () -> Unit)? = null,
 ) {
     val filteredGroups = uiState.filteredGroups
@@ -927,6 +931,8 @@ internal fun StreamList(
                     smartSortedStreamSection(
                         streams = smartStreams,
                         bestStream = bestStream,
+                        notes = smartNotes,
+                        onWifi = onWifi,
                         debridEnabled = debridEnabled,
                         appendInstantServiceToDefaultName = appendInstantServiceToDefaultName,
                         showFileSizeBadges = streamBadgeSettings.showFileSizeBadges,

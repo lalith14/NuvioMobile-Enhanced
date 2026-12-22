@@ -32,6 +32,9 @@ internal sealed interface SmartReason {
     data class SensibleSize(val size: String, val onWifi: Boolean) : SmartReason
 }
 
+/** Fork (22 Dec): the short "why" shown on a stream card. */
+internal enum class SmartNote { ORIGINAL_AUDIO, DUB, YOUR_AUDIO, FITS, NEEDS_FASTER, TOO_HEAVY, SQUEEZED, FAILED_BEFORE, SLOW_BEFORE, NOT_READY, OTHER_LANGUAGE }
+
 internal data class SmartPick(
     val stream: StreamItem,
     val info: SmartStreamInfo,
@@ -45,6 +48,7 @@ internal data class SmartStreamsResult(
     val shownCount: Int,
     val totalCount: Int,
     val emptyBecauseOfFilters: Boolean,
+    val notes: Map<StreamItem, List<SmartNote>> = emptyMap(),
 )
 
 internal data class SmartTarget(
@@ -61,6 +65,9 @@ internal data class SmartTarget(
     val prefer4K: Boolean = true,
     val deviceNote: String = "",
     val runtimeSeconds: Int? = null,
+    /** Fork (22 Dec): a dub before the original audio, and this connection's measured speed (Mbps). */
+    val dubsFirst: Boolean = false,
+    val connectionMbps: Double? = null,
 )
 
 internal object SmartStreamRanking {
@@ -118,6 +125,8 @@ internal object SmartStreamRanking {
             prefer4K = lines >= 2160,
             deviceNote = deviceNote,
             runtimeSeconds = runCatching { SmartTitleLanguage.runtimeSeconds() }.getOrNull(),
+            dubsFirst = settings.dubsFirst,
+            connectionMbps = runCatching { ForkConnectionSpeed.mbps(device.onWifi) }.getOrNull(),
         )
     }
 
@@ -126,7 +135,8 @@ internal object SmartStreamRanking {
         device: SmartDeviceProfile,
         target: SmartTarget,
         runtimeSeconds: Int,
-    ): Double = scoreParts(info, device, target, runtimeSeconds).sumOf { it.second }
+        badBefore: ForkBadSources.Kind? = null,
+    ): Double = scoreParts(info, device, target, runtimeSeconds, badBefore).sumOf { it.second }
 
     /**
      * Fork (11 Dec, rebuilt): the points, part by part (also logged by Streams/Sort). In order of
@@ -141,7 +151,9 @@ internal object SmartStreamRanking {
         device: SmartDeviceProfile,
         target: SmartTarget,
         runtimeSeconds: Int,
+        badBefore: ForkBadSources.Kind? = null,
     ): List<Pair<String, Double>> = buildList {
+        badBefore?.let { add("${it.words} before" to it.points) }
         add(
             when (info.instant) {
                 SmartInstant.YES -> "ready" to 40.0
@@ -151,13 +163,23 @@ internal object SmartStreamRanking {
         )
 
         val lines = info.resolution?.lines
-        add((info.resolution?.label ?: "resolution?") to if (lines == null) 15.0 else 30.0 * min(lines, target.lines).toDouble() / target.lines)
-        if (lines != null && lines > target.lines && target.explicitLimit == null) add("4K not needed here" to -8.0)
+        val knownRuntime = target.runtimeSeconds
+        val mbps = info.sizeBytes?.let { it * 8.0 / (knownRuntime ?: runtimeSeconds) / 1_000_000.0 }
+        // Fork (22 Dec): a 4K file under half the size 4K needs looks no better than 1080p (a 5 GB 4K film
+        // beat a 14 GB Blu-ray 1080p), so it gets 1080p's points and half the HDR points.
+        val tiny4K = lines == 2160 && knownRuntime != null && mbps != null && mbps < 6.0
+        val countedLines = if (tiny4K) 1080 else lines
+        add(
+            (info.resolution?.label ?: "resolution?") + (if (tiny4K) " but tiny" else "") to
+                if (countedLines == null) 15.0 else 30.0 * min(countedLines, target.lines).toDouble() / target.lines,
+        )
+        // Fork (22 Dec): 4K that this phone doesn't need: no HDR points either (a 4 GB iPhone 12 got heavy
+        // 4K Dolby Vision first: +14 HDR beat the -8 here).
+        val aboveTarget = lines != null && lines > target.lines && target.explicitLimit == null
+        if (aboveTarget) add("4K not needed here" to -10.0)
         if (target.explicitLimit != null && lines != null && lines > target.explicitLimit) add("over your limit" to -25.0)
         if (lines != null && lines > device.maxComfortableLines) add("too heavy for this device" to -60.0)
 
-        val knownRuntime = target.runtimeSeconds
-        val mbps = info.sizeBytes?.let { it * 8.0 / (knownRuntime ?: runtimeSeconds) / 1_000_000.0 }
         var low = when (lines) {
             2160 -> 12.0
             1080 -> 4.0
@@ -195,6 +217,13 @@ internal object SmartStreamRanking {
             }
         }
 
+        // Fork (22 Dec): a file that needs more than this connection was measured to load (with a quarter to
+        // spare) would keep stopping; the further over, the lower.
+        val speed = target.connectionMbps
+        if (speed != null && mbps != null && mbps * 1.25 > speed) {
+            add("needs ${mbps.toInt()} Mbps, this connection gives ${speed.toInt()}" to -min(45.0, 15.0 + 25.0 * log2(mbps * 1.25 / speed)))
+        }
+
         when (info.codec) {
             // Fork (11 Dec): AV1 neutral until a log shows this player decodes it on the video chip.
             SmartCodec.AV1 -> add("AV1" to when {
@@ -211,7 +240,7 @@ internal object SmartStreamRanking {
         if (info.hdr != null) {
             if (device.screen.hdr && info.hdr in device.screen.hdrFormats) {
                 val bonus = if (forkHdrRank(info) >= 2) 14.0 else 11.0
-                add(info.hdr.label to if (target.saveData) bonus / 2 else bonus)
+                add(info.hdr.label to if (aboveTarget) 0.0 else if (target.saveData || tiny4K) bonus / 2 else bonus)
             } else if (info.hdr == SmartHdr.DOLBY_VISION && !info.dolbyVisionWithHdr10) {
                 add("Dolby Vision only, no HDR screen" to -10.0)
             } else {
@@ -298,12 +327,13 @@ internal object SmartStreamRanking {
     }
 
     /**
-     * Fork (11 Dec): language points, in this order: the title's original language when it's one of
-     * yours (34: a Tamil film in Tamil for a Tamil speaker, never an English dub first), your first
-     * language (30), the second one you picked (22), other iPhone languages (12), the original language
-     * when none of yours is there (4), anything else (-25). A release with no language written counts as
-     * the original language (2 less than a labelled one; English when the original isn't known and
-     * English is first). Extra languages that are neither yours nor the original (dubs) cost 15.
+     * Fork (22 Dec, rebuilt): language points. The title's original audio comes first (the owner's rule:
+     * films and anime in their own language, not the dub): 34 when it's one of your languages, 32 when not.
+     * A dub gets 6 (your first language) down to 2. With "Dubs first" on it turns around for titles not in
+     * your languages: your first language 30, the second 22, other ones 12, the original -6.
+     * A file with several languages counts as its best one, 3 less when it has languages you don't need.
+     * "MULTi" / "Dual audio" without a list almost always has the original: 4 less than a stated one. No
+     * language written counts as the original (2 less). Only other languages: -25.
      */
     internal fun languageScore(languages: SmartStreamLanguages, target: SmartTarget): Double =
         languageParts(languages, target).first
@@ -312,31 +342,77 @@ internal object SmartStreamRanking {
         val preferred = target.languages
         val primary = preferred.firstOrNull()
         val original = target.originalLanguage
-        var assumed = false
-        val codes = when {
-            languages.codes.isNotEmpty() || languages.multiAudio -> languages.codes
-            original != null -> { assumed = true; setOf(original) }
-            primary == "en" -> { assumed = true; setOf("en") }
-            else -> emptySet()
-        }
+        val foreign = original != null && original !in preferred
+        val dubsWin = target.dubsFirst && foreign
         fun weight(code: String): Double? = when {
-            code == original && code in preferred -> 34.0
+            code == original -> if (!foreign) 34.0 else if (dubsWin) -6.0 else 32.0
+            original != null && !dubsWin -> when (code) {
+                primary -> 6.0
+                target.secondChoice -> 4.0
+                in preferred -> 2.0
+                else -> null
+            }
             code == primary -> 30.0
             code == target.secondChoice -> 22.0
             code in preferred -> 12.0
             else -> null
         }
-        val best = codes.mapNotNull { code -> weight(code)?.let { code to it } }.maxByOrNull { it.second }
-        val extra = if (codes.any { it !in preferred && it != original }) 15.0 else 0.0
-        val label = (if (assumed) "none written=" else "") + codes.joinToString("+").ifEmpty { if (languages.multiAudio) "multi" else "none" }
+        val written = languages.codes
+        // What the file probably has: (language, points taken off for not being stated).
+        val has = buildMap {
+            written.forEach { put(it, 0.0) }
+            if (languages.multiAudio && written.size < 2) {
+                if (original != null && original !in written) put(original, 4.0)
+                // Dual audio of a foreign title is nearly always original + English.
+                if (original != null && original != "en" && "en" !in written && written.isEmpty()) put("en", 4.0)
+                if (original == null && primary != null && primary !in written) put(primary, 8.0)
+            }
+            if (written.isEmpty() && !languages.multiAudio) {
+                (original ?: "en".takeIf { primary == "en" })?.let { put(it, 2.0) }
+            }
+        }
+        val best = has.mapNotNull { (code, off) -> weight(code)?.let { it - off } }.maxOrNull()
+        val extra = if (written.size > 1 && written.any { it !in preferred && it != original }) 3.0 else 0.0
+        val label = when {
+            written.isEmpty() && languages.multiAudio -> "multi (not listed)"
+            written.isEmpty() -> "none written" + (has.keys.firstOrNull()?.let { "=$it" } ?: "")
+            else -> written.joinToString("+") + if (languages.multiAudio) "+multi" else ""
+        }
         return when {
-            best != null -> (best.second - extra - if (assumed) 2.0 else 0.0) to label
-            languages.multiAudio && codes.isEmpty() -> 8.0 to label
-            original != null && original in codes -> (4.0 - extra) to label
-            codes.isNotEmpty() && primary != null -> -25.0 to label
+            best != null -> (best - extra) to label
+            has.isNotEmpty() && primary != null -> -25.0 to label
             else -> 0.0 to label
         }
     }
+
+    /** Fork (22 Dec): up to two short reasons for a stream card, the most useful first. */
+    private fun notes(ranked: SmartRankedStream, target: SmartTarget, device: SmartDeviceProfile, runtime: Int): List<SmartNote> = buildList {
+        val info = ranked.info
+        when (ForkBadSources.kindOf(ranked.stream)) {
+            ForkBadSources.Kind.FAILED -> add(SmartNote.FAILED_BEFORE)
+            ForkBadSources.Kind.SLOW -> add(SmartNote.SLOW_BEFORE)
+            null -> Unit
+        }
+        val original = target.originalLanguage
+        val codes = info.languages.codes
+        when {
+            original != null && original in codes && original !in target.languages.take(1) -> add(SmartNote.ORIGINAL_AUDIO)
+            original != null && codes.isNotEmpty() && original !in codes && !info.languages.multiAudio ->
+                add(if (codes.any { it in target.languages }) SmartNote.DUB else SmartNote.OTHER_LANGUAGE)
+            original == null && codes.any { it in target.languages } -> add(SmartNote.YOUR_AUDIO)
+        }
+        val mbps = info.sizeBytes?.let { it * 8.0 / (target.runtimeSeconds ?: runtime) / 1_000_000.0 }
+        val lines = info.resolution?.lines
+        val speed = target.connectionMbps
+        when {
+            speed != null && mbps != null && mbps * 1.25 > speed -> add(SmartNote.NEEDS_FASTER)
+            lines != null && (lines > device.maxComfortableLines || (lines > target.lines && device.memoryTier != SmartMemoryTier.AMPLE)) ->
+                add(SmartNote.TOO_HEAVY)
+            target.runtimeSeconds != null && lines == 2160 && mbps != null && mbps < 6.0 -> add(SmartNote.SQUEEZED)
+            speed != null && mbps != null && info.instant == SmartInstant.YES -> add(SmartNote.FITS)
+        }
+        if (info.instant == SmartInstant.NO) add(SmartNote.NOT_READY)
+    }.take(2)
 
     private fun preferredMatch(languages: SmartStreamLanguages, preferred: List<String>): String? =
         preferred.firstOrNull { it in languages.codes }
@@ -389,7 +465,7 @@ internal object SmartStreamRanking {
             .mapIndexed { index, stream ->
                 val info = SmartStreamQuality.cached(stream)
                 val bingeBonus = if (bingeGroup != null && stream.behaviorHints.bingeGroup == bingeGroup) BINGE_GROUP_BONUS else 0.0
-                SmartRankedStream(stream, info, score(info, device, target, runtime) + bingeBonus, index)
+                SmartRankedStream(stream, info, score(info, device, target, runtime, ForkBadSources.kindOf(stream)) + bingeBonus, index)
             }
             .filter { matches(it.info, settings.filters.copy(hideLowQuality = true)) }
             .sortedWith(compareByDescending<SmartRankedStream> { it.score }.thenBy { it.index })
@@ -417,13 +493,19 @@ internal object SmartStreamRanking {
             .filter { it.isSelectableForPlayback(debridEnabled) }
             .mapIndexed { index, stream ->
                 val info = infoOf(stream)
-                SmartRankedStream(stream, info, score(info, device, target, runtime), index)
+                SmartRankedStream(stream, info, score(info, device, target, runtime, ForkBadSources.kindOf(stream)), index)
             }
         val decent = candidates.filterNot { it.info.isLowQuality }.ifEmpty { candidates }
         val top = decent.maxWithOrNull(compareBy<SmartRankedStream> { it.score }.thenByDescending { it.index })
         val best = top?.let { SmartPick(it.stream, it.info, reasons(it.info, device, target)) }
 
-        val filters = settings.filters
+        // Fork (22 Dec): the junk rules never empty the list: when everything left is "junk", show it.
+        val listed = listState.groups.flatMap { it.streams }
+        val onlyJunk = settings.filters.hideLowQuality && !allState.isAnyLoading && listed.isNotEmpty() &&
+            listed.none { matches(infoOf(it), settings.filters) } &&
+            listed.any { matches(infoOf(it), settings.filters.copy(hideLowQuality = false)) }
+        if (onlyJunk) logOnlyJunk(listed.size, infoOf(listed.first()).junkReason)
+        val filters = if (onlyJunk) settings.filters.copy(hideLowQuality = false) else settings.filters
         val filteredGroups = listState.groups.map { group ->
             group.copy(streams = group.streams.filter { matches(infoOf(it), filters) })
         }
@@ -431,17 +513,19 @@ internal object SmartStreamRanking {
         val total = listState.filteredGroups.sumOf { it.streams.size }
         var shown = filteredState.filteredGroups.sumOf { it.streams.size }
 
+        var notes: Map<StreamItem, List<SmartNote>> = emptyMap()
         val sortedStreams = if (settings.sortMode == SmartSortMode.ADDON_ORDER) {
             null
         } else {
             val ranked = filteredState.filteredGroups.flatMap { it.streams }.mapIndexed { index, stream ->
                 val info = infoOf(stream)
-                SmartRankedStream(stream, info, score(info, device, target, runtime), index)
+                SmartRankedStream(stream, info, score(info, device, target, runtime, ForkBadSources.kindOf(stream)), index)
             }
             val ordered = sorted(ranked, settings.sortMode)
             val unique = withoutDuplicates(ordered)
             shown -= ordered.size - unique.size
             if (!allState.isAnyLoading) logSort(unique, target, device, runtime, ordered.size - unique.size)
+            notes = unique.associate { it.stream to notes(it, target, device, runtime) }
             unique.map { it.stream }
         }
 
@@ -452,17 +536,11 @@ internal object SmartStreamRanking {
             shownCount = shown,
             totalCount = total,
             emptyBecauseOfFilters = total > 0 && shown == 0,
+            notes = notes,
         )
     }
 
-    private val fileNameLine = Regex("[^\\n]*\\.(mkv|mp4|avi|m2ts|webm)(?![a-z0-9])", RegexOption.IGNORE_CASE)
     private val notLetters = Regex("[^a-z0-9]+")
-
-    /** Fork (11 Dec): the file name a stream plays (from the addon's text), or null when it doesn't say. */
-    private fun fileName(stream: StreamItem): String? =
-        listOfNotNull(stream.description, stream.title, stream.name)
-            .firstNotNullOfOrNull { text -> fileNameLine.find(text)?.value }
-            ?.trim()
 
     /**
      * Fork (11 Dec): the same file is often listed several times, once per debrid account (Spider-Man:
@@ -471,13 +549,21 @@ internal object SmartStreamRanking {
     private fun withoutDuplicates(ordered: List<SmartRankedStream>): List<SmartRankedStream> {
         val seen = HashSet<String>()
         return ordered.filter { ranked ->
-            val name = fileName(ranked.stream)?.lowercase()?.replace(notLetters, "")?.takeIf { it.length >= 12 }
+            val name = forkFileName(ranked.stream)?.lowercase()?.replace(notLetters, "")?.takeIf { it.length >= 12 }
             val size = ranked.info.sizeBytes?.let { (it + 50_000_000L) / 100_000_000L }
             if (name == null || size == null) true else seen.add("$name|$size")
         }
     }
 
     private var lastSortLog: String? = null
+    private var lastJunkLog: String? = null
+
+    private fun logOnlyJunk(count: Int, why: String?) {
+        val line = "all $count streams look like junk (first: ${why ?: "unknown"}): showing them instead of an empty list"
+        if (line == lastJunkLog) return
+        lastJunkLog = line
+        InAppLogger.info("Streams/Sort", line)
+    }
 
     /**
      * Fork (11 Dec): one line when the top 3 changes: what was decided about this device, the
@@ -493,16 +579,18 @@ internal object SmartStreamRanking {
         val top = sorted.take(3)
         if (top.isEmpty()) return
         val parts = top.mapIndexed { i, r ->
-            val name = (fileName(r.stream) ?: r.stream.description ?: r.stream.title ?: r.stream.name).orEmpty()
+            val name = (forkFileName(r.stream) ?: r.stream.description ?: r.stream.title ?: r.stream.name).orEmpty()
                 .lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
                 .replace(Regex("^[^A-Za-z0-9\\[(]+"), "").trim().take(70)
-            val breakdown = scoreParts(r.info, device, target, runtime)
+            val breakdown = scoreParts(r.info, device, target, runtime, ForkBadSources.kindOf(r.stream))
                 .filter { it.second != 0.0 }
                 .joinToString(", ") { (what, points) -> "$what ${if (points > 0) "+" else ""}${points.toInt()}" }
             "${i + 1}) ${r.score.toInt()} pts [$breakdown] $name"
         }
         val line = "device: ${target.deviceNote}; languages ${target.languages.joinToString(",").ifEmpty { "none" }}" +
             " (second choice ${target.secondChoice ?: "none"}), title's language ${target.originalLanguage ?: "unknown"}, " +
+            "${if (target.dubsFirst) "dubs first" else "original audio first"}, " +
+            "speed ${target.connectionMbps?.let { "${it.toInt()} Mbps" } ?: "not measured yet"}, " +
             "length ${target.runtimeSeconds?.let { "${it / 60} min" } ?: "unknown (${runtime / 60} min assumed)"}; " +
             "${sorted.size} streams" + (if (duplicatesHidden > 0) " ($duplicatesHidden duplicates hidden)" else "") + "; " +
             parts.joinToString("; ")

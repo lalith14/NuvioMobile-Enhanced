@@ -115,7 +115,10 @@ internal object SmartStreamQuality {
     private val lowQuality = Regex("${B}(cam|camrip|hdcam|hdts|telesync|hdtc|telecine|scr|screener|dvdscr|r5)$E")
 
     // Fork (11 Dec): junk seen in real lists (Spider-Man: Brand New Day, 272 streams).
-    private val aiProcessed = Regex("${B}(ai|rife|interpolated|interpolation|svp|upscaled|upscale|upscaling|ai upscale)$E")
+    // Fork (22 Dec): split in two. "ai", "3d", "sample", "trailer", "cam"... are also words in titles
+    // ("Step Up 3D"), so they only count after the year / SxxEyy / resolution.
+    private val aiProcessed = Regex("${B}(rife|interpolated|interpolation|svp|upscaled|upscale|upscaling|ai upscale)$E")
+    private val aiWord = Regex("${B}ai$E")
     private val fakeHdrWords = Regex("${B}(sdr to hdr|sdr2hdr|fake hdr|converted hdr|hdr converted|hdr conversion)$E")
     private val hlgWord = Regex("${B}hlg$E")
     private val sdrWord = Regex("${B}sdr$E")
@@ -127,7 +130,7 @@ internal object SmartStreamQuality {
 
     private val instantMarkers = Regex("(\\+]|⚡|${B}(instant|cached)$E)")
     private val notInstantMarkers = Regex("(⬇|⏳|${B}(download|uncached|not cached)$E)")
-    private val sizePattern = Regex("(\\d+(?:[.,]\\d+)?)\\s?(tb|gb|gib|mb|mib)$E")
+    private val sizePattern = Regex("(\\d+(?:[.,]\\d+)?)\\s?(tb|gb|gib|mb|mib)$E(?!\\s?/\\s?s)")
     private val separators = Regex("[._\\-\\[\\]()|/,:]+")
 
     private const val CACHE_LIMIT = 3000
@@ -136,9 +139,10 @@ internal object SmartStreamQuality {
     private val cacheLock = SynchronizedObject()
 
     fun cached(stream: StreamItem): SmartStreamInfo {
-        val key = cacheKey(stream)
+        val title = SmartTitleLanguage.words()
+        val key = cacheKey(stream, title)
         synchronized(cacheLock) { cache[key] }?.let { return it }
-        val info = read(stream)
+        val info = read(stream, title)
         synchronized(cacheLock) {
             if (cache.size >= CACHE_LIMIT) cache.remove(cache.keys.first())
             cache[key] = info
@@ -146,7 +150,8 @@ internal object SmartStreamQuality {
         return info
     }
 
-    private fun cacheKey(stream: StreamItem): String = buildString {
+    private fun cacheKey(stream: StreamItem, title: ForkTitleWords): String = buildString {
+        append(title.key).append('|')
         append(stream.addonId).append('|')
         append(stream.url ?: stream.infoHash ?: stream.clientResolve?.infoHash.orEmpty()).append('|')
         append(stream.fileIdx ?: -1).append('|')
@@ -159,17 +164,23 @@ internal object SmartStreamQuality {
         stream.badges.forEach { append('|').append(it.name) }
     }
 
-    fun read(stream: StreamItem): SmartStreamInfo {
+    fun read(stream: StreamItem, title: ForkTitleWords = ForkTitleWords.None): SmartStreamInfo {
         val candidates = StreamBadgeMatcher.badgeMatchCandidates(stream).let { list ->
             if (list.size > 1 && list.last() == list.dropLast(1).joinToString(" ")) list.dropLast(1) else list
         }
-        val raw = buildList {
-            addAll(candidates)
-            stream.badges.forEach { add(it.name) }
-        }.joinToString(" ").lowercase()
-        val text = raw.replace(separators, " ")
+        // Fork (22 Dec): each addon text on its own line, without the title's own words.
+        val raw = title.strip(
+            ForkTitleWords.withoutApostrophes(
+                buildList {
+                    addAll(candidates)
+                    stream.badges.forEach { add(it.name) }
+                }.joinToString("\n").lowercase(),
+            ),
+        )
+        val text = raw.replace(separators, " ").replace('\n', ' ')
+        val details = ForkTitleWords.afterTitle(raw).replace(separators, " ").replace('\n', ' ')
         val parsed = stream.clientResolve?.stream?.raw?.parsed
-        val junk = junkReason(text)
+        val junk = junkReason(text, details)
 
         return SmartStreamInfo(
             resolution = readResolution(text, parsed?.resolution),
@@ -180,7 +191,7 @@ internal object SmartStreamQuality {
             sizeBytes = stream.behaviorHints.videoSize?.takeIf { it > 0 } ?: readSize(raw),
             instant = readInstant(stream, raw),
             isLowQuality = junk != null,
-            languages = SmartLanguageReader.read(raw, text, parsed?.languages.orEmpty()),
+            languages = SmartLanguageReader.read(raw, parsed?.languages.orEmpty(), title.originalLanguage),
             dolbyVisionWithHdr10 = hasHdr10Underneath(text, parsed?.hdr.orEmpty()),
             junkReason = junk,
             smallEncodeGroup = smallEncoders.containsMatchIn(text),
@@ -194,12 +205,12 @@ internal object SmartStreamQuality {
      * dubs, AI upscales, RIFE frame interpolation), HDR made from an SDR film ("HLG HDR SDR": too bright
      * and yellowish), 3D, samples and trailers.
      */
-    private fun junkReason(text: String): String? = when {
-        lowQuality.containsMatchIn(text) && !webdl.containsMatchIn(text) && !bluray.containsMatchIn(text) -> "camera copy"
-        aiProcessed.containsMatchIn(text) -> "AI-processed"
+    private fun junkReason(text: String, details: String): String? = when {
+        lowQuality.containsMatchIn(details) && !webdl.containsMatchIn(text) && !bluray.containsMatchIn(text) -> "camera copy"
+        aiProcessed.containsMatchIn(text) || aiWord.containsMatchIn(details) -> "AI-processed"
         fakeHdrWords.containsMatchIn(text) || (hlgWord.containsMatchIn(text) && sdrWord.containsMatchIn(text)) -> "HDR made from SDR"
-        threeD.containsMatchIn(text) -> "3D"
-        sampleWord.containsMatchIn(text) -> "sample or trailer"
+        threeD.containsMatchIn(details) -> "3D"
+        sampleWord.containsMatchIn(details) -> "sample or trailer"
         else -> null
     }
 
