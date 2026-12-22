@@ -80,9 +80,10 @@ internal fun StreamCard(
     outlined: Boolean = false,
     /** Fork (22 Dec): a short reason for its place in the list ("Original audio · fits your Wi-Fi"). */
     note: String? = null,
+    showLastUsedWhenCurrent: Boolean = false,
 ) {
     val partyLabel = if (isCurrent) null else LocalStreamHighlight.current(stream)
-    val lastUsed = !isCurrent && LocalLastUsedStream.current(stream)
+    val lastUsed = (!isCurrent || showLastUsedWhenCurrent) && LocalLastUsedStream.current(stream)
     val cardShape = RoundedCornerShape(12.dp)
     val badgeImages = stream.badges.filter { it.imageURL.isNotBlank() }
     val labelBadges = stream.badges.filter { it.isLabelBadge() }
