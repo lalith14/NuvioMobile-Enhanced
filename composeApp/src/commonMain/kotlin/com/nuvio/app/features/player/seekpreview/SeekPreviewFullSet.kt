@@ -16,6 +16,7 @@ import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -56,8 +57,14 @@ private const val CopyWorkers = 6
 private const val WorkerRetryWaitMs = 15_000L
 private const val WorkerRetryRounds = 4
 
-/** Fork (22 Dec): decoded pictures kept in memory (about 1.3 MB each), by the phone's memory. */
-private val MaxDecodedInMemory: Int get() = if (seekPreviewSmallPhone()) 10 else 30
+/**
+ * Fork (22 Dec): opened pictures kept in memory, by the phone's memory: a few sharp ones (about 1.3 MB
+ * each) and more small ones (about 0.3 MB each) for the moving finger.
+ */
+private val MaxDecodedInMemory: Int get() = if (seekPreviewSmallPhone()) 5 else 10
+private val MaxSmallInMemory: Int get() = if (seekPreviewSmallPhone()) 28 else 60
+/** Fork (22 Dec): what stays a while after a drag. */
+private const val KeepSmall = 12
 
 /** Fork (22 Dec): phones with under about 5.5 GB (iPhone 11, 12, SE...): fewer picture-makers and pictures in memory. */
 internal fun seekPreviewSmallPhone(): Boolean = SmallPhone
@@ -197,8 +204,20 @@ internal class SeekPreviewFullSet(
     private val savedSeconds = MutableStateFlow<Set<Int>>(emptySet())
     private val available: Set<Int> get() = savedSeconds.value
     private fun addSaved(second: Int) = savedSeconds.update { it + second }
-    private fun removeSaved(seconds: Collection<Int>) = savedSeconds.update { it - seconds.toSet() }
+    private fun removeSaved(seconds: Collection<Int>) {
+        savedSeconds.update { it - seconds.toSet() }
+        // Fork (22 Dec): not the old picture either, when it's made again.
+        scope.launch {
+            decoded -= seconds.toSet()
+            small -= seconds.toSet()
+        }
+    }
+    /** Fork (22 Dec): changes when a picture is saved or removed. */
+    val savedChanges: Flow<Set<Int>> get() = savedSeconds
+    // Opened pictures: sharp ones, and small ones for the moving finger. Only used on the main thread.
     private val decoded = LinkedHashMap<Int, ImageBitmap>()
+    private val small = LinkedHashMap<Int, ImageBitmap>()
+    private var halfSizeFailed = false
     private val decodeDispatcher = Dispatchers.Default.limitedParallelism(1)
     private val workDispatcher = Dispatchers.IO.limitedParallelism(Workers)
     private val queueLock = Mutex()
@@ -319,6 +338,8 @@ internal class SeekPreviewFullSet(
         scope.launch(Dispatchers.IO) { cleanUp(keep = setId) }
         // A resume jump can arrive before the length is known; start there if so.
         planAnchorS = wantedAnchorS.takeIf { it >= 0 } ?: (anchorMs / 1000L).toInt()
+        // Fork (22 Dec): the bar is hardly ever used: only a few pictures until it's touched.
+        fewPictures = !local && !barUsed && SeekPreviewUse.rarelyUsed()
         val plan = plan(durationS, planAnchorS)
         queue = plan.filter { it !in available }.iterator()
         val sweep = sweepPlan(durationS, planAnchorS).filter { it !in available }
@@ -334,6 +355,7 @@ internal class SeekPreviewFullSet(
             "set $setId: ${available.size} pictures already on the phone (${baseLine()}), " +
                 "${if (local) "file on the phone" else if (linkKey.isNotEmpty()) "kept while the link is remembered" else "no remembered link, kept 24 h"}; " +
                 "up to $Workers picture-makers at ${FullSetWidthPx}px (they wait when there's nothing to do); " +
+                (if (fewPictures) "few pictures (seek bar not used in the last videos; the first touch makes the rest); " else "") +
                 "whole-bar pass ${if (covered) "already done" else "${sweep.size} pictures to go"}; " +
                 "detailed logs ${if (verbose) "on" else "off"}",
         )
@@ -406,7 +428,32 @@ internal class SeekPreviewFullSet(
         }
     }
 
+    /** Fork (22 Dec): the seek bar was hardly used lately: pictures only around here and every 5 minutes. */
+    @Volatile
+    private var fewPictures = false
+    private var barUsed = false
+
+    /** Fork (22 Dec): the finger is on the bar: from now on the whole bar gets its pictures. */
+    fun barTouched() {
+        if (barUsed) return
+        barUsed = true
+        SeekPreviewUse.touched()
+        if (!fewPictures) return
+        fewPictures = false
+        scope.launch {
+            val left = queueLock.withLock {
+                val sweep = sweepPlan(durationS, planAnchorS, halfMinute = onCopy).filter { isWanted(it) }
+                sweepQueue = sweep.iterator()
+                covered = sweep.isEmpty()
+                queue = plan(durationS, planAnchorS).filter { isWanted(it) }.iterator()
+                sweep.size
+            }
+            InAppLogger.info(Tag, "seek bar touched: making the whole bar's pictures now ($left to go)")
+        }
+    }
+
     fun stop() {
+        if (!closed && job != null) SeekPreviewUse.closed(started.elapsedNow().inWholeSeconds, barUsed)
         if (!closed && made > 0) runCatching { saveFrameTimes() }
         closed = true
         prewarmJobs.forEach { it.cancel() }
@@ -491,6 +538,44 @@ internal class SeekPreviewFullSet(
         decoded[second] = bitmap
         while (decoded.size > MaxDecodedInMemory) decoded.remove(decoded.keys.first())
         return bitmap
+    }
+
+    /** Fork (22 Dec): the picture for [second] if it's already opened (the sharp one first). */
+    fun opened(second: Int): ImageBitmap? =
+        if (second in available) decoded[second] ?: small[second] else null
+
+    /** Fork (22 Dec): opens the picture for [second] at half size, for the moving finger. */
+    @OptIn(ExperimentalResourceApi::class)
+    suspend fun quickBitmap(second: Int): ImageBitmap? {
+        opened(second)?.let { return it }
+        val tryHalf = !halfSizeFailed
+        var problem: String? = null
+        val bitmap = withContext(decodeDispatcher) {
+            val bytes = SeekPreviewDisk.read(setId, "$second.jpg") ?: return@withContext null
+            val half = if (tryHalf) {
+                runCatching { SeekPreviewDisk.decodeHalf(bytes) }.onFailure { problem = it.message ?: "unknown" }.getOrNull()
+            } else {
+                null
+            }
+            half ?: runCatching { bytes.decodeToImageBitmap() }.getOrNull()
+        } ?: return null
+        problem?.let {
+            halfSizeFailed = true
+            InAppLogger.warn(Tag, "small pictures can't be opened here, using full size: $it")
+        }
+        small[second] = bitmap
+        // A full-size one (no small ones here) counts as four.
+        val most = if (halfSizeFailed) maxOf(MaxSmallInMemory / 4, 16) else MaxSmallInMemory
+        while (small.size > most) small.remove(small.keys.first())
+        return bitmap
+    }
+
+    /** Fork (22 Dec): a while after a drag: keep only a few small pictures. */
+    fun trimMemory() {
+        val had = decoded.size + small.size
+        decoded.clear()
+        while (small.size > KeepSmall) small.remove(small.keys.first())
+        if (verbose && had > small.size) InAppLogger.debug(Tag, "drag over: ${had - small.size} opened pictures released")
     }
 
     /**
@@ -660,7 +745,7 @@ internal class SeekPreviewFullSet(
                             covered = true
                             InAppLogger.info(
                                 Tag,
-                                "whole bar covered (a picture every minute) after ${started.elapsedNow().inWholeSeconds} s; " +
+                                "whole bar covered (a picture every ${if (fewPictures) "5 minutes" else "minute"}) after ${started.elapsedNow().inWholeSeconds} s; " +
                                     "${available.size} saved",
                             )
                         }
@@ -984,10 +1069,11 @@ internal class SeekPreviewFullSet(
     }
 
     /** Fork (22 Dec): pictures decoded in memory right now, and giving them back. */
-    val decodedCount: Int get() = decoded.size
+    val decodedCount: Int get() = decoded.size + small.size
 
     fun freeMemory() {
         decoded.clear()
+        small.clear()
         pauseHangUp?.cancel()
         scope.launch {
             pauseLock.withLock {
@@ -1504,6 +1590,7 @@ internal class SeekPreviewFullSet(
         val grid = (0..last step FullSetStepS).toList()
         val ordered = LinkedHashSet<Int>()
         grid.filter { it % 300 == 0 }.sortedBy { abs(it - anchorS) }.forEach { ordered += it }
+        if (fewPictures) return ordered.toList()
         grid.filter { it % 60 == 0 }.sortedBy { abs(it - anchorS) }.forEach { ordered += it }
         if (halfMinute) grid.filter { it % BaseStepS == 0 }.sortedBy { abs(it - anchorS) }.forEach { ordered += it }
         return ordered.toList()
@@ -1534,6 +1621,7 @@ internal class SeekPreviewFullSet(
         }
         add(grid.filter { abs(it - anchor) <= FineAroundS })
         add(grid.filter { it % 300 == 0 })
+        if (fewPictures) return ordered.toList()
         add(grid.filter { it % 60 == 0 })
         add(grid.filter { it % BaseStepS == 0 })
         // Fork (11 Dec, lean seek bar): no every-10-s pass across the whole film; 10-s pictures only

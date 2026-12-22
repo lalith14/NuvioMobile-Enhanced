@@ -2,8 +2,13 @@
 
 package com.nuvio.app.features.player.seekpreview
 
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asComposeImageBitmap
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
+import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.Codec
+import org.jetbrains.skia.Data
 import platform.Foundation.NSCachesDirectory
 import platform.Foundation.NSData
 import platform.Foundation.NSFileManager
@@ -64,6 +69,27 @@ internal actual object SeekPreviewDisk {
         return list(setId).sumOf { name ->
             val attributes = manager.attributesOfItemAtPath("${folder(setId)}/$name", error = null)
             (attributes?.get(NSFileSize) as? NSNumber)?.longLongValue ?: 0L
+        }
+    }
+
+    /** The JPEG reader can open a picture straight at half size (it skips half of the work). */
+    actual fun decodeHalf(bytes: ByteArray): ImageBitmap? {
+        val data = Data.makeFromBytes(bytes)
+        try {
+            val codec = Codec.makeFromData(data)
+            try {
+                val full = codec.imageInfo
+                val bitmap = Bitmap()
+                if (!bitmap.allocPixels(full.withWidthHeight((full.width + 1) / 2, (full.height + 1) / 2))) return null
+                codec.readPixels(bitmap)
+                // Never changes again: drawing it doesn't copy it first.
+                bitmap.setImmutable()
+                return bitmap.asComposeImageBitmap()
+            } finally {
+                codec.close()
+            }
+        } finally {
+            data.close()
         }
     }
 

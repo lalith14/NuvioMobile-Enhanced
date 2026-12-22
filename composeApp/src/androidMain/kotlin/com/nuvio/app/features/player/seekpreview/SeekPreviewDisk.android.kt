@@ -1,5 +1,7 @@
 package com.nuvio.app.features.player.seekpreview
 
+import androidx.compose.ui.graphics.ImageBitmap
+
 /** Fork: the full seek-bar picture sets are iPhone-only; Android keeps working as before. */
 internal actual object SeekPreviewDisk {
     actual val supported: Boolean = false
@@ -10,4 +12,5 @@ internal actual object SeekPreviewDisk {
     actual fun delete(setId: String) = Unit
     actual fun deleteFile(setId: String, name: String) = Unit
     actual fun sizeBytes(setId: String): Long = 0L
+    actual fun decodeHalf(bytes: ByteArray): ImageBitmap? = null
 }

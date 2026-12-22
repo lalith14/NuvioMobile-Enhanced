@@ -243,7 +243,7 @@ internal fun PlayerTimeline(
                 active = isInteracting,
                 positionMs = displayedPositionMs.coerceIn(0L, durationMs),
                 durationMs = durationMs,
-                strip = filmstrip.isOpen,
+                pull = filmstrip.pull,
                 modifier = Modifier.matchParentSize(),
             )
         }

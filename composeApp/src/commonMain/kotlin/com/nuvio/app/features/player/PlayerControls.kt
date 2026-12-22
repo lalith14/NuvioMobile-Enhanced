@@ -1333,7 +1333,7 @@ internal fun PlayerSeekBar(
                 active = isInteracting,
                 positionMs = displayedPositionMs.coerceIn(0L, seekDurationMs),
                 durationMs = durationMs,
-                strip = filmstrip.isOpen,
+                pull = filmstrip.pull,
                 modifier = Modifier.matchParentSize(),
             )
         }

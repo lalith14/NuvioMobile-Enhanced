@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -68,6 +69,23 @@ private const val PauseAfterMs = 250L
 private const val PauseLandWithinMs = 5_000L
 
 private const val MaxPausePictures = 20
+
+/** Fork (22 Dec): small pictures while the finger moves; the sharp one once it rests this long. */
+private const val SharpAfterMs = 140L
+
+/** Fork (22 Dec): this many pictures ahead of the finger are opened too. */
+private const val PicturesAhead = 4
+private const val MaxFingerStepS = 300
+
+/** Fork (22 Dec): the film roll shows 3 scenes each side, with stand-ins up to 30 s away. */
+private const val SceneSides = 3
+private const val SceneStandInS = 30
+
+/** Fork (11 Dec): 10 s, the same distance letting go lands on a picture. */
+private const val FarFromFingerMs = 10_000L
+
+/** Fork (22 Dec): this long after a drag, only a few pictures stay in memory. */
+private const val TrimAfterMs = 20_000L
 
 internal class SeekPreviewFrame(val positionMs: Long, val bitmap: ImageBitmap)
 
@@ -141,6 +159,7 @@ internal class SeekPreviewController(
         SeekPreviewOpening.startHintMs = startHintMs.coerceAtLeast(0L)
         fullSet?.prewarm()
         SeekPreviewOpening.current = this
+        fullSet?.let { set -> scope.launch { set.savedChanges.drop(1).collect { savedPicturesChanged() } } }
         // Fork (22 Dec): an iOS memory warning now really gives memory back (before, the seek bar only paused).
         scope.launch {
             SeekPreviewMemoryPressure.warnings.drop(1).collect {
@@ -214,23 +233,11 @@ internal class SeekPreviewController(
     /** Fork: seek-bar pictures ready for the opening screen (null when there's no picture set). */
     fun openingStatus(anchorMs: Long): SeekPreviewOpeningStatus? = fullSet?.openingStatus(anchorMs)
 
-    private var fullSetShowJob: Job? = null
     private var lastLoggedSavedSecond = -1
     private var dragLogged = false
 
     /** Fork: true when the whole-movie picture for [second] is on the phone (for the filmstrip). */
     fun hasSaved(second: Int): Boolean = fullSet?.has(second) == true
-
-    /** Fork: the whole-movie picture for [second], or null if it isn't made yet. */
-    suspend fun savedPicture(second: Int): ImageBitmap? =
-        fullSet?.takeIf { it.has(second) }?.bitmap(second)
-
-    /** Fork: the closest saved picture within [withinS] of [second] (stand-in in the filmstrip). */
-    suspend fun savedPictureNear(second: Int, withinS: Int): ImageBitmap? {
-        val set = fullSet ?: return null
-        val nearest = set.nearestSecond(second * 1000L, withinS) ?: return null
-        return set.bitmap(nearest)
-    }
 
     private var waitingLogged = false
 
@@ -288,7 +295,7 @@ internal class SeekPreviewController(
         if (stripShowing) return false
         pausePictures[key]?.let { saved ->
             // Already made for this second earlier in the drag: show it at once.
-            fullSetShowJob?.cancel()
+            sharpJob?.cancel()
             frame = saved
             pauseFrameMs = if (abs(saved.positionMs - positionMs) <= PauseLandWithinMs) saved.positionMs else -1L
             return pauseFrameMs >= 0L
@@ -303,7 +310,7 @@ internal class SeekPreviewController(
             pausePictures[key] = pictureFrame
             while (pausePictures.size > MaxPausePictures) pausePictures.remove(pausePictures.keys.first())
             if (!scrubbing || pauseKey != key || stripShowing) return@launch
-            fullSetShowJob?.cancel()
+            sharpJob?.cancel()
             frame = pictureFrame
             // Only landable (and its time shown) when its key frame is close to the finger; some files
             // have key frames 10 s apart.
@@ -335,8 +342,12 @@ internal class SeekPreviewController(
         releaseJob?.cancel()
         val bucket = bucketFor(positionMs.coerceIn(0L, durationMs), durationMs)
         wantedMs = bucket
+        fingerMs = positionMs.coerceIn(0L, durationMs)
+        filmLengthMs = durationMs
+        trimJob?.cancel()
         if (!dragLogged) {
             dragLogged = true
+            fullSet?.barTouched()
             if (SeekPreviewLog.detailed) {
                 InAppLogger.debug(LogTag, "drag started at ${bucket / 1000}s; ${fullSet?.count ?: 0} saved pictures so far")
             }
@@ -349,18 +360,19 @@ internal class SeekPreviewController(
             requests.value = null
             return
         }
+        // Fork: the whole-movie picture closest to the finger.
+        val second = fullSet?.nearestSecond(bucket)
         val cached = cache.remove(bucket)?.also { cache[bucket] = it }
         if (cached != null) {
             frame = SeekPreviewFrame(bucket, cached)
         } else {
             val near = nearestCached(bucket)
-            // Fork: the whole-movie picture closest to the finger, when it's closer than any exact one.
-            val second = fullSet?.nearestSecond(bucket)
-            if (second != null && (near == null || abs(second * 1000L - bucket) < abs(near.positionMs - bucket))) {
-                showFullSetPicture(second, bucket)
-            } else {
-                near?.let { frame = it }
-            }
+            // The saved one takes over below when it's closer than any exact one.
+            if (near != null && (second == null || abs(near.positionMs - bucket) <= abs(second * 1000L - bucket))) frame = near
+        }
+        if (second != null) {
+            fingerOn(second, bucket)
+            openPictures()
         }
         // Fork: never leave a picture from more than a minute away up (it looked stuck on one picture);
         // the loading circle shows until a close one arrives.
@@ -454,7 +466,7 @@ internal class SeekPreviewController(
             // full detail for the next 20 s.
             // (Only once the bar should already be full: early in a video empty parts are normal.)
             val mostlyEmpty = fullSet?.isCovered == true && dragPositions >= 10 && dragNone * 3 > dragPositions
-            InAppLogger.info(LogTag, "drag ended; ${fullSet?.count ?: 0} saved pictures${dragSummary()}")
+            InAppLogger.info(LogTag, "drag ended; ${fullSet?.count ?: 0} saved pictures${dragSummary()}${openingSummary()}")
             if (mostlyEmpty) SeekPreviewLog.problem(LogTag, "drag over parts of the bar with no pictures")
         }
         dragLogged = false
@@ -465,6 +477,18 @@ internal class SeekPreviewController(
         pauseKey = -1L
         pauseFrameMs = -1L
         pausePictures.clear()
+        sharpJob?.cancel()
+        fingerSecond = -1
+        fingerStepS = 0
+        neighboursWanted = false
+        unreadable.clear()
+        trimJob?.cancel()
+        if (fullSet != null) {
+            trimJob = scope.launch {
+                delay(TrimAfterMs)
+                fullSet.trimMemory()
+            }
+        }
         fullSet?.pauseIdle()
         if (feed != null) {
             feedWanted?.let { feedAnchorMs = it }
@@ -638,26 +662,181 @@ internal class SeekPreviewController(
         }
     }
 
-    private fun showFullSetPicture(second: Int, wantedMs: Long) {
+    // ---- Fork (22 Dec): opening the saved pictures under a moving finger ----
+    // Before, every move of the finger stopped the picture being opened and started another one. When
+    // opening took longer than the gap between two moves, none was ever finished: the same picture stayed
+    // up for the whole drag. Now one is opened at a time, always to the end, and the next one is
+    // whatever the finger is on by then; after that the next few in the finger's direction.
+
+    /** Goes up when a saved picture was opened, so the film roll is drawn again. */
+    var picturesOpened by mutableIntStateOf(0)
+        private set
+    private var openJob: Job? = null
+    private var sharpJob: Job? = null
+    /** The saved picture closest to the finger, and how far (in seconds) the last move went. */
+    private var fingerSecond = -1
+    private var fingerStepS = 0
+    private var fingerMs = 0L
+    private var filmLengthMs = 0L
+    private var neighboursWanted = false
+    private val unreadable = HashSet<Int>()
+    private var trimJob: Job? = null
+
+    // For the drag's line in the log.
+    private var dragPictures = 0
+    private var dragReady = 0
+    private var dragShown = 0
+    private var dragOpened = 0
+    private var dragOpenMs = 0L
+    private var dragOpenMaxMs = 0L
+    private var dragWaitingSince: ValueTimeMark? = null
+    private var dragWaitMaxMs = 0L
+
+    /** The finger slid up a little: also open the scenes beside it. */
+    fun wantNeighbours(wanted: Boolean) {
+        neighboursWanted = wanted
+        if (wanted) openPictures()
+    }
+
+    /** Only what's already opened; safe to ask while drawing. */
+    fun openedPicture(second: Int): ImageBitmap? = fullSet?.opened(second)
+
+    /** The opened picture closest to [second], within 30 s. */
+    fun scenePicture(second: Int): ImageBitmap? {
+        val set = fullSet ?: return null
+        for (away in 0..SceneStandInS step FullSetStepS) {
+            set.opened(second + away)?.let { return it }
+            set.opened(second - away)?.let { return it }
+        }
+        return null
+    }
+
+    /** More than 10 s from the finger: shown dimmed, with a small loading dot. */
+    fun isFar(shown: SeekPreviewFrame): Boolean = wantedMs >= 0L && abs(shown.positionMs - wantedMs) > FarFromFingerMs
+
+    /** The finger is closest to the saved picture at [second]. */
+    private fun fingerOn(second: Int, wanted: Long) {
         val set = fullSet ?: return
-        fullSetShowJob?.cancel()
-        fullSetShowJob = scope.launch {
-            val bitmap = set.bitmap(second) ?: return@launch
-            val shown = frame
-            // Only if nothing closer (an exact picture) arrived meanwhile.
-            if (shown == null || abs(second * 1000L - wantedMs) <= abs(shown.positionMs - wantedMs)) {
-                frame = SeekPreviewFrame(second * 1000L, bitmap)
-                if (second != lastLoggedSavedSecond && SeekPreviewLog.detailed) {
-                    lastLoggedSavedSecond = second
-                    val away = abs(second - wantedMs / 1000L)
-                    InAppLogger.debug(
-                        LogTag,
-                        "showing the saved picture at ${second}s for ${wantedMs / 1000}s" +
-                            if (away > 10) " ($away s away: the closest one made so far)" else "",
-                    )
+        if (second != fingerSecond) {
+            if (fingerSecond >= 0) fingerStepS = (second - fingerSecond).coerceIn(-MaxFingerStepS, MaxFingerStepS)
+            fingerSecond = second
+            dragPictures++
+            sharpJob?.cancel()
+            // The sharp one once the finger rests on it.
+            sharpJob = scope.launch {
+                delay(SharpAfterMs)
+                if (!scrubbing || fingerSecond != second) return@launch
+                val sharp = set.bitmap(second) ?: return@launch
+                picturesOpened++
+                if (scrubbing && fingerSecond == second) showSaved(second, sharp)
+            }
+            val ready = set.opened(second)
+            if (ready != null) {
+                dragReady++
+                showSaved(second, ready)
+            } else if (dragWaitingSince == null) {
+                dragWaitingSince = TimeSource.Monotonic.markNow()
+            }
+        } else {
+            set.opened(second)?.let { showSaved(second, it) }
+        }
+        if (SeekPreviewLog.detailed && second != lastLoggedSavedSecond) {
+            lastLoggedSavedSecond = second
+            val away = abs(second - wanted / 1000L)
+            if (away > 10) InAppLogger.debug(LogTag, "closest saved picture for ${wanted / 1000}s is ${second}s ($away s away)")
+        }
+    }
+
+    private fun openPictures() {
+        val set = fullSet ?: return
+        if (openJob?.isActive == true) return
+        openJob = scope.launch {
+            while (scrubbing) {
+                val next = nextToOpen(set) ?: break
+                val mark = TimeSource.Monotonic.markNow()
+                val picture = set.quickBitmap(next)
+                if (picture == null) {
+                    unreadable += next
+                    continue
+                }
+                val tookMs = mark.elapsedNow().inWholeMilliseconds
+                dragOpened++
+                dragOpenMs += tookMs
+                if (tookMs > dragOpenMaxMs) dragOpenMaxMs = tookMs
+                // Removed meanwhile (a light copy that didn't match): don't ask for it again and again.
+                if (set.opened(next) == null) unreadable += next
+                picturesOpened++
+                if (scrubbing) showSaved(next, picture)
+            }
+        }
+    }
+
+    /** First the picture under the finger, then (film roll) the ones beside it, then the next few ahead. */
+    private fun nextToOpen(set: SeekPreviewFullSet): Int? {
+        fun missing(second: Int?): Boolean = second != null && second !in unreadable && set.opened(second) == null
+        val finger = fingerSecond.takeIf { it >= 0 } ?: return null
+        if (missing(finger)) return finger
+        val way = if (fingerStepS < 0) -1 else 1
+        if (neighboursWanted) {
+            val scene = ((fingerMs / 1000L + 5L) / 10L).toInt() * FullSetStepS
+            for (away in 0..SceneSides) {
+                for (side in intArrayOf(way, -way)) {
+                    val second = scene + away * side * FullSetStepS
+                    if (second < 0 || second * 1000L > filmLengthMs) continue
+                    val closest = set.nearestSecond(second * 1000L, SceneStandInS)
+                    if (missing(closest)) return closest
                 }
             }
         }
+        val step = if (fingerStepS == 0) FullSetStepS else fingerStepS
+        for (ahead in 1..PicturesAhead) {
+            val at = (finger + step * ahead) * 1000L
+            if (at < 0L || at > filmLengthMs) break
+            val closest = set.nearestSecond(at)
+            if (missing(closest)) return closest
+        }
+        return null
+    }
+
+    /** Shows the saved picture at [second] unless what's up is closer to the finger, or the same and sharper. */
+    private fun showSaved(second: Int, bitmap: ImageBitmap) {
+        val wanted = wantedMs
+        if (wanted < 0L) return
+        val shown = frame
+        // The exact picture made while the finger paused stays.
+        if (shown != null && pausePictures[pauseKey] === shown) return
+        val atMs = second * 1000L
+        if (abs(atMs - wanted) > FarPictureMs) return
+        if (shown != null) {
+            if (shown.positionMs == atMs && shown.bitmap.width >= bitmap.width) return
+            val closer = abs(shown.positionMs - wanted) - abs(atMs - wanted)
+            if (closer < 0L || (closer == 0L && second != fingerSecond)) return
+        }
+        if (shown?.positionMs != atMs) dragShown++
+        frame = SeekPreviewFrame(atMs, bitmap)
+        dragWaitingSince?.let { since ->
+            dragWaitMaxMs = maxOf(dragWaitMaxMs, since.elapsedNow().inWholeMilliseconds)
+            dragWaitingSince = if (openedPicture(fingerSecond) != null) null else TimeSource.Monotonic.markNow()
+        }
+    }
+
+    /** New pictures were saved while the finger is on the bar: show them without waiting for a move. */
+    private fun savedPicturesChanged() {
+        if (!scrubbing || wantedMs < 0L) return
+        picturesOpened++
+        fullSet?.nearestSecond(wantedMs)?.let { fingerOn(it, wantedMs) }
+        openPictures()
+    }
+
+    private fun openingSummary(): String {
+        if (dragPictures == 0) return ""
+        val line = "; pictures under the finger: $dragPictures, shown $dragShown ($dragReady were ready at once)" +
+            (if (dragOpened > 0) ", opened $dragOpened at ${dragOpenMs / dragOpened} ms each (slowest $dragOpenMaxMs ms)" else "") +
+            ", longest wait for a new one $dragWaitMaxMs ms"
+        dragPictures = 0; dragReady = 0; dragShown = 0; dragOpened = 0
+        dragOpenMs = 0L; dragOpenMaxMs = 0L; dragWaitMaxMs = 0L
+        dragWaitingSince = null
+        return line
     }
 
     fun dispose() {
