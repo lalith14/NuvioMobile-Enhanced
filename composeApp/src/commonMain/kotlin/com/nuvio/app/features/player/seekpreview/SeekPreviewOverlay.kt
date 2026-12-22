@@ -407,7 +407,8 @@ private fun DrawScope.drawRibbon(
     val width = tile.toPx()
     val height = width / pictures.aspect
     val pitch = width + TileGap.toPx()
-    val y = -gap.toPx() - height / 2f + (1f - open) * height
+    // Rises from just above the bar, not from behind it.
+    val y = -gap.toPx() - height / 2f + (1f - open) * gap.toPx()
     val seen = alpha * (open * 1.6f).coerceAtMost(1f)
     val last = (durationMs / 1000L / scenes.stepS).toInt()
     val from = ceil(motion.film - (x + width / 2f) / pitch).toInt().coerceAtLeast(0)
