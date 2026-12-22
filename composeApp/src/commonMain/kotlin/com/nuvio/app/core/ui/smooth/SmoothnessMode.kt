@@ -69,8 +69,8 @@ object SmoothnessMode {
         private set
 
     /**
-     * "Prepare before playing": on the opening screen, buffer some video first (Quick), and also make
-     * the first seek-bar pictures (Full, the default), for at most 5 extra seconds, so nothing waits
+     * "Prepare before playing": on the opening screen, buffer some video first (Quick), with the
+     * seek-bar pictures already being made meanwhile (Full, the default; never waited for), for at most 5 extra seconds, so nothing waits
      * after the video starts. Off: plays as soon as it can, like before.
      */
     var prepareBeforePlaying: PrepareBeforePlaying by mutableStateOf(
@@ -145,5 +145,5 @@ internal expect object SmoothnessPlatform {
 enum class PrepareBeforePlaying(val label: String, val description: String) {
     Off("Off", "Plays as soon as it can (like before)."),
     Quick("Quick", "Buffers some video first (10 s for 4K, 5 s otherwise), at most 5 s longer."),
-    Full("Full", "Buffers some video and makes the first seek-bar pictures, at most 5 s longer."),
+    Full("Full", "Buffers some video first, with the seek bar already loading meanwhile, at most 5 s longer."),
 }

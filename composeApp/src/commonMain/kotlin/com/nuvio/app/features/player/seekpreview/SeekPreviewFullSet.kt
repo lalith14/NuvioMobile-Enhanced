@@ -16,6 +16,8 @@ import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -54,7 +56,28 @@ private const val CopyWorkers = 6
 private const val WorkerRetryWaitMs = 15_000L
 private const val WorkerRetryRounds = 4
 
-private const val MaxDecodedInMemory = 30
+/** Fork (22 Dec): decoded pictures kept in memory (about 1.3 MB each), by the phone's memory. */
+private val MaxDecodedInMemory: Int get() = if (seekPreviewSmallPhone()) 10 else 30
+
+/** Fork (22 Dec): phones with under about 5.5 GB (iPhone 11, 12, SE...): fewer picture-makers and pictures in memory. */
+internal fun seekPreviewSmallPhone(): Boolean = SmallPhone
+private val SmallPhone: Boolean by lazy {
+    runCatching { com.nuvio.app.features.player.PlaybackMemoryInfo.deviceMemoryMb() }.getOrDefault(8192) < 5500
+}
+private const val SmallPhoneWorkers = 3
+private const val SmallPhoneHeavyWorkers = 2
+
+/** Fork (22 Dec): a paused picture-maker keeps its connection this long, in case the pause is short. */
+private const val PausedHangUpMs = 10_000L
+/** Fork (22 Dec): an early connection nobody took is closed after this long. */
+private const val UnusedEarlyMs = 10_000L
+/** Fork (22 Dec): a picture that failed is tried again after this long, at most 3 times. */
+private const val FailedRetryMs = 45_000L
+private const val FailedRetries = 3
+/** Fork (22 Dec): after this many refusals in a row the server gets longer breaks (up to 1, then 5 minutes). */
+private const val RefusalsBeforeMinute = 10
+private const val RefusalsBeforeFiveMinutes = 25
+private const val StorageFullWaitMs = 5L * 60 * 1000
 private const val WorkerGiveUpAfterFailures = 6
 private const val MaxTotalBytes = 1_500L * 1024 * 1024
 private const val NoLinkKeepMs = 24L * 60 * 60 * 1000
@@ -170,7 +193,11 @@ internal class SeekPreviewFullSet(
     // sets (black-and-white or washed-out Dolby pictures) aren't reused; the clean-up removes them.
     val setId: String = hash64("$PictureStyle|${contentKey.orEmpty()}|$urlKey|$linkKey")
 
-    private val available = HashSet<Int>()
+    // Fork (22 Dec): replaced as a whole on every change, so background threads never catch it half-changed.
+    private val savedSeconds = MutableStateFlow<Set<Int>>(emptySet())
+    private val available: Set<Int> get() = savedSeconds.value
+    private fun addSaved(second: Int) = savedSeconds.update { it + second }
+    private fun removeSaved(seconds: Collection<Int>) = savedSeconds.update { it - seconds.toSet() }
     private val decoded = LinkedHashMap<Int, ImageBitmap>()
     private val decodeDispatcher = Dispatchers.Default.limitedParallelism(1)
     private val workDispatcher = Dispatchers.IO.limitedParallelism(Workers)
@@ -184,7 +211,6 @@ internal class SeekPreviewFullSet(
     private var wantedAnchorS = -1
     private var job: Job? = null
     private var made = 0
-    private var skippedErrors = 0
     private var started = TimeSource.Monotonic.markNow()
     private var lastPause: String? = null
     private var describedVideo = false
@@ -200,6 +226,12 @@ internal class SeekPreviewFullSet(
     private var caughtUpLogged = false
     private var aliveWorkers = 0
     private val failedSeconds = HashSet<Int>()
+    /** Fork (22 Dec): pictures to try again: when, and how often they failed (guarded by queueLock). */
+    private val retryAt = HashMap<Int, Long>()
+    private val failCounts = HashMap<Int, Int>()
+    @Volatile
+    private var storageFullUntilMs = 0L
+    private var failedWrites = 0
     private var pictureMsTotal = 0L
     private val verbose: Boolean get() = SeekPreviewLog.detailed
     // Fork: where the pictures are read from: the playing file, or a lighter 1080p copy of a 4K film.
@@ -221,6 +253,7 @@ internal class SeekPreviewFullSet(
     /** Fork (12 Dec): when the current light-copy search started (the 4K background waits at most 30 s for it). */
     private var copySearchMark: TimeSource.Monotonic.ValueTimeMark? = null
     private var copyWaitOverLogged = false
+    private var copyBlockedLogged: String? = null
     /** Fork: once a copy stopped matching and no other copy matched: no new pictures (never back to 4K). */
     @Volatile
     private var noNewPictures = false
@@ -293,7 +326,9 @@ internal class SeekPreviewFullSet(
         covered = sweep.isEmpty()
         writeMeta(durationS)
         started = TimeSource.Monotonic.markNow()
-        maybeStartCopySearch(null)
+        // Fork (22 Dec): no light-copy search when the whole bar is already saved.
+        if (baseComplete()) InAppLogger.info(Tag, "whole bar already saved: no light-copy search needed")
+        else maybeStartCopySearch(null)
         InAppLogger.info(
             Tag,
             "set $setId: ${available.size} pictures already on the phone (${baseLine()}), " +
@@ -340,7 +375,7 @@ internal class SeekPreviewFullSet(
                 val source = runCatching { openSeekPreviewFrameSource(url, headers) }.getOrNull() ?: return@launch
                 val jpeg = runCatching { source.frameJpeg(second * 1000L, FullSetWidthPx) }.getOrNull()
                 if (jpeg != null && SeekPreviewDisk.write(setId, "$second.jpg", jpeg)) {
-                    available += second
+                    addSaved(second)
                     source.lastFrameMs()?.let { at -> synchronized(frameTimesLock) { frameTimes[second] = at } }
                 }
                 if (closed) {
@@ -348,6 +383,19 @@ internal class SeekPreviewFullSet(
                     return@launch
                 }
                 synchronized(prewarmedLock) { prewarmed.addLast(source) }
+                // Fork (22 Dec): picture-makers take it when they need a connection; one nobody took is
+                // closed (it used to stay open for the whole film).
+                scope.launch {
+                    delay(UnusedEarlyMs)
+                    // Before the video's length is known nobody can take it yet: wait for that.
+                    while (job == null && !closed) delay(1_000L)
+                    if (job != null) delay(UnusedEarlyMs)
+                    val unused = synchronized(prewarmedLock) { prewarmed.remove(source) }
+                    if (unused) {
+                        closeSource(source)
+                        InAppLogger.info(Tag, "early connection ${index + 1} wasn't needed: closed")
+                    }
+                }
                 InAppLogger.info(
                     Tag,
                     "connection ${index + 1} ready early (while the video opens) in ${opened.elapsedNow().inWholeMilliseconds} ms, " +
@@ -363,7 +411,8 @@ internal class SeekPreviewFullSet(
         closed = true
         prewarmJobs.forEach { it.cancel() }
         val early = synchronized(prewarmedLock) { prewarmed.toList().also { prewarmed.clear() } }
-        early.forEach { source -> scope.launch { closeSource(source) } }
+        // Fork (22 Dec): in its own scope: the player's is already being cancelled here.
+        early.forEach { source -> CoroutineScope(Dispatchers.IO).launch { closeSource(source) } }
         // Fork: the 1080p-copy search stops with the player (it used to carry on after leaving).
         copyJob?.cancel()
         job?.cancel()
@@ -372,6 +421,8 @@ internal class SeekPreviewFullSet(
         pauseHangUp?.cancel()
         pauseSource?.let { source ->
             pauseSource = null
+            // Fork (22 Dec): stop it right away; before, this waited behind the picture being read.
+            runCatching { source.cancel() }
             CoroutineScope(pauseDispatcher).launch { runCatching { source.cancel() }; runCatching { source.close() } }
         }
     }
@@ -455,6 +506,7 @@ internal class SeekPreviewFullSet(
     // up 30 s after the last drag.
     private val pauseDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val pauseLock = Mutex()
+    @Volatile
     private var pauseSource: SeekPreviewFrameSource? = null
     private var pauseHangUp: Job? = null
 
@@ -477,8 +529,24 @@ internal class SeekPreviewFullSet(
                 val active = pauseSource
                     ?: runCatching { openSeekPreviewFrameSource(url, headers) }.getOrNull()?.also { pauseSource = it }
                     ?: return@withLock null
+                if (closed) {
+                    // The player closed while this was connecting.
+                    pauseSource = null
+                    closeSource(active)
+                    return@withLock null
+                }
+                // Fork (22 Dec): the same time limit as the other pictures (it had none and could hang).
+                val limitMs = if (fresh) FirstPictureTimeoutMs else PictureTimeoutMs
+                val stall = Stall()
+                val watchdog = CoroutineScope(Dispatchers.Default).launch {
+                    delay(limitMs)
+                    stall.fired = true
+                    runCatching { active.cancel() }
+                }
                 val jpeg: ByteArray? = try {
-                    active.frameJpeg(atMs.coerceAtLeast(0L), FullSetWidthPx)
+                    active.frameJpeg(atMs.coerceAtLeast(0L), FullSetWidthPx).also {
+                        if (stall.fired) throw PictureTimeout(limitMs)
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Throwable) {
@@ -486,6 +554,8 @@ internal class SeekPreviewFullSet(
                     pauseSource = null
                     closeSource(active)
                     null
+                } finally {
+                    watchdog.cancel()
                 }
                 if (jpeg == null) return@withLock null
                 val frameMs = active.lastFrameMs() ?: return@withLock null
@@ -516,6 +586,18 @@ internal class SeekPreviewFullSet(
         var failures = 0
         var retryRounds = 0
         var idleSince: TimeSource.Monotonic.ValueTimeMark? = null
+        // Fork (22 Dec): since when this picture-maker can't work (paused, or not needed now). Before, a
+        // paused one kept its connection and video decoder open, also after a memory warning.
+        var offSince: TimeSource.Monotonic.ValueTimeMark? = null
+        suspend fun hangUpIfOff(why: String, afterMs: Long) {
+            val open = source ?: return
+            val since = offSince ?: TimeSource.Monotonic.markNow().also { offSince = it }
+            if (since.elapsedNow().inWholeMilliseconds < afterMs) return
+            closeSource(open)
+            source = null
+            openedUrl = null
+            InAppLogger.info(Tag, "picture-maker $number hung up: $why")
+        }
         try {
             while (scope.isActive && !closed) {
                 val reason = pauseReason()
@@ -523,6 +605,11 @@ internal class SeekPreviewFullSet(
                     if (reason != lastPause) {
                         lastPause = reason
                         InAppLogger.info(Tag, "paused: $reason (${available.size} saved)")
+                    }
+                    // Waiting for the video itself (buffering, a jump) is short: keep the connection.
+                    val blocked = blockedReason()
+                    if (blocked != null) {
+                        hangUpIfOff(blocked, if (SeekPreviewMemoryPressure.isActive()) 0L else PausedHangUpMs)
                     }
                     delay(PausePollMs)
                     continue
@@ -548,9 +635,11 @@ internal class SeekPreviewFullSet(
                 // Fork: fewer picture-makers for 4K/HDR and when the phone is hot.
                 val limit = workerLimit()
                 if (number > limit) {
+                    hangUpIfOff("only $limit needed now", IdleHangUpMs)
                     delay(PausePollMs)
                     continue
                 }
+                offSince = null
                 // Fork: with only 1-2 picture-makers (warm or hot phone), dragging comes first: the
                 // whole-bar pass waits, so the part under your finger gets pictures straight away.
                 // (Before, the only picture-maker kept sweeping the bar and the preview looked stuck.)
@@ -585,6 +674,16 @@ internal class SeekPreviewFullSet(
                     while (next == null && queue.hasNext()) {
                         val candidate = queue.next()
                         if (isWanted(candidate)) next = candidate
+                    }
+                    // Fork (22 Dec): then the ones that failed earlier (they used to be left out for good).
+                    if (next == null && retryAt.isNotEmpty()) {
+                        val now = nowMs()
+                        val due = retryAt.entries.firstOrNull { it.value <= now }?.key
+                        if (due != null) {
+                            retryAt -= due
+                            failedSeconds -= due
+                            if (isWanted(due)) next = due
+                        }
                     }
                     next?.also { inFlight += it }
                 }
@@ -628,7 +727,13 @@ internal class SeekPreviewFullSet(
                         val fresh = source == null
                         if (fresh) RequestBudget.add(OpenRequests)
                         RequestBudget.add(1)
-                        val active = source ?: openSeekPreviewFrameSource(wantedUrl, pictureHeaders).also {
+                        // Fork (22 Dec): an early connection that got ready late is used before opening another.
+                        val early = if (source == null && wantedUrl == url) {
+                            synchronized(prewarmedLock) { prewarmed.removeFirstOrNull() }
+                        } else {
+                            null
+                        }
+                        val active = source ?: (early ?: openSeekPreviewFrameSource(wantedUrl, pictureHeaders)).also {
                             source = it
                             openedUrl = wantedUrl
                         }
@@ -663,7 +768,9 @@ internal class SeekPreviewFullSet(
                         inFlight -= second
                         val count = (timeouts[second] ?: 0) + 1
                         timeouts[second] = count
-                        if (count >= TimeoutsBeforeSkipping) failedSeconds += second
+                        failedSeconds += second
+                        // Fork (22 Dec): "later" really happens now, for each of them.
+                        if (count < TimeoutsBeforeSkipping) retryAt[second] = nowMs() + FailedRetryMs
                         count
                     }
                     source?.let { closeSource(it) }
@@ -681,13 +788,21 @@ internal class SeekPreviewFullSet(
                     queueLock.withLock {
                         inFlight -= second
                         failedSeconds += second
+                        // Fork (22 Dec): one bad moment left a gap for the rest of the film; now 3 more tries.
+                        val count = (failCounts[second] ?: 0) + 1
+                        failCounts[second] = count
+                        if (count <= FailedRetries) retryAt[second] = nowMs() + FailedRetryMs * count
                     }
                     failures++
-                    skippedErrors++
                     if (isRateLimit(error.message)) {
                         rateLimitHits++
                         rateLimited = true
-                        val wait = minOf(RateLimitFirstWaitMs shl (rateLimitHits - 1).coerceAtMost(4), RateLimitMaxWaitMs)
+                        // Fork (22 Dec): a server that keeps refusing isn't asked every 10 s all film long.
+                        val wait = when {
+                            rateLimitHits > RefusalsBeforeFiveMinutes -> 5 * 60_000L
+                            rateLimitHits > RefusalsBeforeMinute -> 60_000L
+                            else -> minOf(RateLimitFirstWaitMs shl (rateLimitHits - 1).coerceAtMost(4), RateLimitMaxWaitMs)
+                        }
                         backoffUntilMs = nowMs() + wait
                         SeekPreviewLog.problem(Tag, "the server refused (too many requests)")
                         InAppLogger.warn(
@@ -695,7 +810,10 @@ internal class SeekPreviewFullSet(
                             "server refused with too many requests (hit $rateLimitHits, ${RequestBudget.count()} requests in 5 min; " +
                                 "server said: ${error.message?.take(160) ?: "nothing"}): waiting ${wait / 1000} s",
                         )
-                        queueLock.withLock { failedSeconds -= second }
+                        queueLock.withLock {
+                            failCounts.remove(second)
+                            retryAt[second] = nowMs() + wait
+                        }
                         failures = 0
                         continue
                     }
@@ -722,7 +840,10 @@ internal class SeekPreviewFullSet(
                         source?.let { closeSource(it) }
                         source = null
                         openedUrl = null
-                        queueLock.withLock { failedSeconds.clear() }
+                        queueLock.withLock {
+                            failedSeconds.clear()
+                            retryAt.clear()
+                        }
                         failures = 0
                         delay(waitMs)
                     }
@@ -751,11 +872,20 @@ internal class SeekPreviewFullSet(
                             if (heavyVideo == true) "4K/HDR, so at most $HeavyVideoWorkers picture-makers" else "up to $Workers picture-makers",
                     )
                 }
-                if (!SeekPreviewDisk.write(setId, "$second.jpg", bytes)) {
+                // Fork (22 Dec): saved in the background (it was on the screen's own thread).
+                if (!withContext(workDispatcher) { SeekPreviewDisk.write(setId, "$second.jpg", bytes) }) {
+                    failedWrites++
                     InAppLogger.warn(Tag, "worker $number: couldn't save ${second}s (phone storage?)")
+                    if (failedWrites >= 3) {
+                        failedWrites = 0
+                        storageFullUntilMs = nowMs() + StorageFullWaitMs
+                        InAppLogger.warn(Tag, "3 pictures couldn't be saved: the storage looks full, trying again in 5 min")
+                    }
+                    queueLock.withLock { retryAt[second] = nowMs() + StorageFullWaitMs }
                     continue
                 }
-                available += second
+                failedWrites = 0
+                addSaved(second)
                 made++
                 pictureMsTotal += tookMs
                 notePictureMade(tookMs, draggingNow, result.second)
@@ -806,7 +936,7 @@ internal class SeekPreviewFullSet(
         if (made > 0) ", ${pictureMsTotal / made} ms per picture on average" else ""
 
     private fun logProgress() {
-        if (made % ProgressLogEvery == 0) runCatching { saveFrameTimes() }
+        if (made % ProgressLogEvery == 0) scope.launch(workDispatcher) { runCatching { saveFrameTimes() } }
         if (made % ProgressLogEvery == 0) {
             InAppLogger.info(
                 Tag,
@@ -853,12 +983,34 @@ internal class SeekPreviewFullSet(
         landingHold = false
     }
 
+    /** Fork (22 Dec): pictures decoded in memory right now, and giving them back. */
+    val decodedCount: Int get() = decoded.size
+
+    fun freeMemory() {
+        decoded.clear()
+        pauseHangUp?.cancel()
+        scope.launch {
+            pauseLock.withLock {
+                pauseSource?.let { closeSource(it) }
+                pauseSource = null
+            }
+        }
+    }
+
+    /**
+     * Fork (22 Dec): whether the separate "exact picture" reader may open while dragging when the
+     * picture-makers are off. Not when memory is low or the phone is very hot (saved pictures still show).
+     * On mobile data it stays: it only loads the one picture under your finger.
+     */
+    fun fingerReaderAllowed(): Boolean = !SeekPreviewMemoryPressure.isActive() && seekPreviewThermalLevel() < 3
+
     /** Reasons the picture-makers stay off for a while (not just a moment of buffering). */
     private fun blockedReason(): String? = when {
         !appActive -> "app in the background"
         SmoothnessMode.deviceReason == SmoothnessReason.LowPower -> "Low Power Mode"
         seekPreviewBatteryLow() -> "battery below 20% (not charging)"
         seekPreviewThermalLevel() >= 3 -> "the phone is very hot"
+        nowMs() < storageFullUntilMs -> "the phone's storage is full"
         // Luqman (15 Dec): an iOS memory warning pauses the seek bar for 60 s.
         SeekPreviewMemoryPressure.isActive() -> "memory is low (iOS warning, pausing 60 s)"
         !local && !DownloadNetworkGuard.transportState.value && !SmoothnessMode.seekPreviewsOnMobile -> "on mobile data (toggle off)"
@@ -896,6 +1048,8 @@ internal class SeekPreviewFullSet(
             heavyVideo == false -> Workers
             else -> UnknownVideoWorkers
         }
+        // Fork (22 Dec): phones with little memory use fewer at a time (each has its own video decoder).
+        if (seekPreviewSmallPhone()) limit = minOf(limit, if (heavyVideo == true && !copy) SmallPhoneHeavyWorkers else SmallPhoneWorkers)
         val reasons = mutableListOf(
             when {
                 copy -> "pictures from the light copy"
@@ -906,6 +1060,7 @@ internal class SeekPreviewFullSet(
         )
         // Fork: while the opening screen waits for the first pictures, all picture-makers work
         // (before, "bar already covered" left 1 and the opening waited the full 5 s for one picture).
+        if (seekPreviewSmallPhone()) reasons += "phone with little memory"
         val opening = SeekPreviewOpening.preparing
         if (opening) reasons += "opening screen"
         if (copySearching) reasons += "looking for a light copy"
@@ -960,6 +1115,15 @@ internal class SeekPreviewFullSet(
         val width = description?.let { Regex("(\\d+)x(\\d+)").find(it)?.groupValues?.get(1)?.toIntOrNull() }
             ?: if (description == null && durationS > 0 && LinkSays4K.containsMatchIn(url)) 3840 else return
         if (width <= 2000) return
+        // Fork (22 Dec): the search follows the same rules as the pictures (mobile data, Low Power Mode,
+        // battery, heat, memory). When it's allowed again, the next picture made starts it.
+        blockedReason()?.let { reason ->
+            if (reason != copyBlockedLogged) {
+                copyBlockedLogged = reason
+                InAppLogger.info(Tag, "4K film: not looking for a light copy now: $reason")
+            }
+            return
+        }
         if (!SeekPreviewCopies.enabled) {
             InAppLogger.info(Tag, "4K film: lighter copy is switched off in settings")
             return
@@ -985,7 +1149,11 @@ internal class SeekPreviewFullSet(
         try {
             // Fork (9 Dec): the copies are opened first (their links fetched) while the playing file's
             // comparison pictures are still being made; before, nothing started until those were ready.
-            val streams = runCatching { finder() }.getOrElse {
+            // Fork (22 Dec): asked on the main thread, like the rest of the app does with this list.
+            waitWhileBlocked()
+            if (closed) return false
+            val streams = runCatching { withContext(Dispatchers.Main) { finder() } }.getOrElse {
+                if (it is CancellationException) throw it
                 InAppLogger.warn(Tag, "source list failed: ${it.message}")
                 emptyList()
             }
@@ -1007,6 +1175,7 @@ internal class SeekPreviewFullSet(
             ) {
                 delay(500L)
             }
+            waitWhileBlocked()
             if (closed) return false
             val searchMark = TimeSource.Monotonic.markNow()
             candidates.forEach { triedCopies += it.url.substringBefore('?') }
@@ -1027,6 +1196,8 @@ internal class SeekPreviewFullSet(
                     }
                 },
                 open = { candidate ->
+                    // Fork (22 Dec): went onto mobile data, got very hot... meanwhile: wait before opening another.
+                    waitWhileBlocked()
                     // Opening, the length, up to 8 exact moments and a possible ±10 s search.
                     RequestBudget.add(OpenRequests + ChecksPerCopyRequests * 4)
                     openSeekPreviewFrameSource(candidate.url, candidate.headers)
@@ -1071,6 +1242,20 @@ internal class SeekPreviewFullSet(
         } finally {
             copySearching = false
         }
+    }
+
+    /** Fork (22 Dec): the light-copy search waits while the seek bar isn't allowed to download. */
+    private suspend fun waitWhileBlocked() {
+        var logged = false
+        while (!closed) {
+            val reason = blockedReason() ?: break
+            if (!logged) {
+                logged = true
+                InAppLogger.info(Tag, "light-copy search waits: $reason")
+            }
+            delay(2_000L)
+        }
+        if (logged && !closed) InAppLogger.info(Tag, "light-copy search carries on")
     }
 
     /**
@@ -1196,8 +1381,8 @@ internal class SeekPreviewFullSet(
             copyUnverified.clear()
             list
         }
+        removeSaved(removed)
         removed.forEach { removedSecond ->
-            available -= removedSecond
             SeekPreviewDisk.deleteFile(setId, "$removedSecond.jpg")
         }
         return removed.size
@@ -1369,9 +1554,11 @@ internal class SeekPreviewFullSet(
     private fun baseGrid(durationS: Int): List<Int> = fullGrid(durationS).filter { it % BaseStepS == 0 }
 
     private fun loadExisting() {
+        val found = HashSet<Int>()
         SeekPreviewDisk.list(setId).forEach { name ->
-            name.removeSuffix(".jpg").takeIf { it != name }?.toIntOrNull()?.let { available += it }
+            name.removeSuffix(".jpg").takeIf { it != name }?.toIntOrNull()?.let { found += it }
         }
+        savedSeconds.update { it + found }
         // Fork: the exact time of each saved picture's frame, so letting go can land on that frame.
         SeekPreviewDisk.read(setId, FrameTimesFile)?.decodeToString()?.lineSequence()?.forEach { line ->
             val second = line.substringBefore('=').toIntOrNull() ?: return@forEach
@@ -1485,8 +1672,11 @@ internal class SeekPreviewFullSet(
         /** Settings button: removes every saved set. */
         fun clearAll(): Int {
             val sets = SeekPreviewDisk.listSets()
-            sets.forEach(SeekPreviewDisk::delete)
-            InAppLogger.info(Tag, "cleared all seek-bar pictures (${sets.size} sets)")
+            // Fork (22 Dec): deleted in the background: up to 1.5 GB froze the settings screen.
+            CoroutineScope(Dispatchers.IO).launch {
+                sets.forEach(SeekPreviewDisk::delete)
+                InAppLogger.info(Tag, "cleared all seek-bar pictures (${sets.size} sets)")
+            }
             return sets.size
         }
 

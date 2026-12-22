@@ -340,6 +340,9 @@ final class MPVPlayerBridgeImpl: NSObject, NuvioPlayerBridge {
             Double(usage.ru_stime.tv_sec) + Double(usage.ru_stime.tv_usec) / 1_000_000
     }
 
+    /// Fork (22 Dec): reads the player's part of the energy line in the background; ready a moment later.
+    func refreshDiagnostics() { playerVC?.refreshPlayerDiagnostics() }
+
     func diagnosticsLine() -> String {
         var parts: [String] = []
         let cpuSeconds = Self.processCpuSeconds()
@@ -370,8 +373,9 @@ final class MPVPlayerBridgeImpl: NSObject, NuvioPlayerBridge {
         lastCpuUptime = uptime
         lastSeekBarCpuNanos = seekBarNanos
         if let vc = playerVC {
-            parts.append(vc.decodingDiagnostics())
-            parts.append(vc.gpuPassesNote())
+            // Fork (22 Dec): read beforehand on the player's own queue (refreshDiagnostics), so writing this
+            // line never makes the screen wait for the player.
+            parts.append(vc.lastPlayerDiagnostics)
         }
         let heat: String
         switch ProcessInfo.processInfo.thermalState {
@@ -700,6 +704,17 @@ final class MPVPlayerViewController: UIViewController {
     /// Fork: where the next file should start (resume), so mpv opens it there instead of at 0:00 and jumping.
     var pendingStartMs: Int64 = 0
 
+    /// Fork (22 Dec): the player's part of the energy line, last read by refreshPlayerDiagnostics (main thread).
+    private(set) var lastPlayerDiagnostics = "player details not read yet"
+
+    func refreshPlayerDiagnostics() {
+        withMpvOnQueue { [weak self] _ in
+            guard let self else { return }
+            let line = self.decodingDiagnostics() + ", " + self.gpuPassesNote()
+            DispatchQueue.main.async { [weak self] in self?.lastPlayerDiagnostics = line }
+        }
+    }
+
     /// Fork: how the video is being decoded and shown, for the energy log.
     func decodingDiagnostics() -> String {
         guard mpv != nil else { return "player not running" }
@@ -725,8 +740,15 @@ final class MPVPlayerViewController: UIViewController {
      */
     /// Fork (12 Dec): when jumping back, says whether the spot is still kept in memory (instant) or has
     /// to load again, so "going back feels like loading" can be checked in the log.
+    ///
+    /// Fork (22 Dec): read on the player's own queue, before the jump itself (same queue), so the screen
+    /// doesn't wait for it.
     func logJumpBack(toSeconds target: Double) {
-        guard let ctx = mpv else { return }
+        guard target < Double(positionMs) / 1000.0 - 1 else { return }
+        withMpvOnQueue { [weak self] ctx in self?.logJumpBackOnQueue(ctx, target: target) }
+    }
+
+    private func logJumpBackOnQueue(_ ctx: OpaquePointer, target: Double) {
         let now = getDouble("time-pos")
         guard target < now - 1 else { return }
         var node = mpv_node()
@@ -1330,6 +1352,22 @@ final class MPVPlayerViewController: UIViewController {
         // Fork: cooler video while the phone is warm.
         NotificationCenter.default.addObserver(self, selector: #selector(forkThermalStateChanged),
                                                name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
+        // Fork (22 Dec): give back the video kept for jumping back when iOS says memory is low.
+        NotificationCenter.default.addObserver(self, selector: #selector(forkMemoryWarning),
+                                               name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+    }
+
+    // MARK: Fork: low memory
+
+    @objc private func forkMemoryWarning() {
+        guard mpv != nil, !isPlayerDestroyed else { return }
+        let freeMb = Int(os_proc_available_memory()) / (1024 * 1024)
+        setStringProperty("demuxer-max-back-bytes", "\(Self.constrainedDemuxerMaxBackBytes)")
+        InAppLogBridge.shared.warn(
+            tag: "MPV/iOS",
+            message: "iOS says memory is low (\(freeMb) MB left for the app): keeping only " +
+                "\(Self.constrainedDemuxerMaxBackBytes / 1_048_576) MB of watched video for this film, so jumping back may load again"
+        )
     }
 
     // MARK: Fork: cooler video when warm
@@ -1342,6 +1380,15 @@ final class MPVPlayerViewController: UIViewController {
 
     @objc private func forkThermalStateChanged() {
         DispatchQueue.main.async { [weak self] in self?.forkApplyCoolerVideo() }
+    }
+
+    /// Fork (22 Dec): a rebuilt player core starts with the normal settings; put "cooler video" back on it
+    /// if the phone is still warm (before, only part of it came back).
+    private func forkReapplyCoolerVideo() {
+        guard coolerVideoOn else { return }
+        coolerVideoOn = false
+        coolerSaved.removeAll()
+        forkApplyCoolerVideo()
     }
 
     private func forkApplyCoolerVideo() {
@@ -1717,7 +1764,7 @@ final class MPVPlayerViewController: UIViewController {
     func seekByMs(_ ms: Int64, exact: Bool = false) {
         guard mpv != nil else { return }
         let seconds = Double(ms) / 1000.0
-        if seconds < 0 { logJumpBack(toSeconds: max(0, getDouble("time-pos") + seconds)) }
+        if seconds < 0 { logJumpBack(toSeconds: max(0, Double(positionMs) / 1000.0 + seconds)) }
         if isRecoveringFromDeviceLoss {
             deviceLossResumeSeconds = max(0, deviceLossResumeSeconds + seconds)
         }
@@ -1896,6 +1943,7 @@ final class MPVPlayerViewController: UIViewController {
 
             self.resetAppliedSubtitleOverrides()
             self.reapplyRememberedSettings()
+            self.forkReapplyCoolerVideo()
 
             guard let request = self.lastLoadRequest else {
                 self.isRecoveringFromDeviceLoss = false
@@ -2810,7 +2858,9 @@ final class MPVPlayerViewController: UIViewController {
             isEnded: eofReached,
             durationMs: Int64(duration * 1000),
             positionMs: Int64(max(position, 0) * 1000),
-            bufferedMs: Int64(max(position + cached, 0) * 1000),
+            // Fork (22 Dec): demuxer-cache-time is already a time in the video; adding the position to it
+            // put the "loaded" part of the seek bar far too long after the start.
+            bufferedMs: Int64(max(position, cached, 0) * 1000),
             speed: Float(speed > 0 ? speed : 1.0),
             networkSpeedBytesPerSecond: cacheSpeed,
             bufferedAheadMs: cacheAhead.isFinite && cacheAhead >= 0 ? Int64(cacheAhead * 1000) : -1

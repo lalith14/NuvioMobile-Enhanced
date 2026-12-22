@@ -20,7 +20,6 @@ import com.nuvio.app.features.player.PlayerSkipSecondsOptions
 import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.player.formatPlaybackSpeedLabel
 import com.nuvio.app.features.player.seekpreview.SeekPreviewDisk
-import com.nuvio.app.features.player.seekpreview.SeekPreviewFullSet
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
 import com.nuvio.app.features.player.PlayerSettingsUiState
@@ -189,32 +188,13 @@ internal fun PlaybackInterfaceSettings(
                 )
                 if (settings.seekPreviewEnabled && !settings.externalPlayerEnabled && SeekPreviewDisk.supported) {
                     SettingsGroupDivider(isTablet = isTablet)
-                    SettingsSwitchRow(
-                        title = stringResource(Res.string.settings_playback_seek_preview_mobile_data),
-                        description = stringResource(Res.string.settings_playback_seek_preview_mobile_data_description),
-                        checked = settings.seekPreviewMobileDataEnabled,
-                        isTablet = isTablet,
-                        onCheckedChange = PlayerSettingsRepository::setSeekPreviewMobileDataEnabled,
-                    )
-                    SettingsGroupDivider(isTablet = isTablet)
-                    // Fork: no "Seek-bar picture makers" slider: this version's seek bar sets its own
-                    // number of picture-makers (by video size and heat), so the slider would do nothing.
-                    SettingsSwitchRow(
-                        title = stringResource(Res.string.settings_playback_seek_preview_detailed_logs),
-                        description = stringResource(Res.string.settings_playback_seek_preview_detailed_logs_description),
-                        checked = settings.seekPreviewDetailedLogsEnabled,
-                        isTablet = isTablet,
-                        onCheckedChange = PlayerSettingsRepository::setSeekPreviewDetailedLogsEnabled,
-                    )
-                    SettingsGroupDivider(isTablet = isTablet)
-                    var clearedSets by remember { mutableStateOf<Int?>(null) }
+                    // Fork (22 Dec): all other seek-bar settings are in one place, Settings > Enhanced. The two
+                    // switches that were here (mobile data, detailed logs) did nothing in this version.
                     SettingsNavigationRow(
-                        title = stringResource(Res.string.settings_playback_seek_preview_clear),
-                        description = clearedSets?.let {
-                            stringResource(Res.string.settings_playback_seek_preview_cleared, it)
-                        } ?: stringResource(Res.string.settings_playback_seek_preview_clear_description),
+                        title = "More seek-bar settings",
+                        description = "Mobile data, light copy, detailed logs and clearing the pictures: in Settings > Enhanced.",
                         isTablet = isTablet,
-                        onClick = { clearedSets = SeekPreviewFullSet.clearAll() },
+                        onClick = { com.nuvio.app.features.home.ForkHome.openSettings() },
                     )
                 }
                 SettingsGroupDivider(isTablet = isTablet)

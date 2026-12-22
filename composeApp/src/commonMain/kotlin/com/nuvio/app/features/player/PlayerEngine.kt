@@ -24,6 +24,8 @@ interface PlayerEngineController {
     fun bufferedAheadMs(): Long? = null
     /** Fork: one line on what uses power right now, for the energy log; null where not measured. */
     fun diagnostics(): String? = null
+    /** Fork (22 Dec): gets the player's part of [diagnostics] ready in the background (a moment later). */
+    fun refreshDiagnostics() {}
     fun currentPlayerVolume(): PlayerAudioLevel = PlayerAudioLevel(
         fraction = 1f,
         isMuted = false,

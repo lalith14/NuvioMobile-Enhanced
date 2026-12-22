@@ -44,7 +44,6 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
     private var hdrColourLogged = false
     /// Fork: "video chip" when frames come out of VideoToolbox, "software" otherwise (set on the first picture).
     private var decoderKind: String?
-    private var hardwareDecoderTried = false
     private var usingHardware = false
     private var hardwareStartError: String?
     /// Fork: this picture-maker is using the shared libplacebo colour engine (released on close).
@@ -418,7 +417,6 @@ final class FFmpegSeekPreviewGenerator: NSObject, NuvioSeekPreviewGenerator {
             return false
         }
         if hardware {
-            hardwareDecoderTried = true
             var device: UnsafeMutablePointer<AVBufferRef>?
             let created = av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nil, nil, 0)
             guard created >= 0, device != nil else {
@@ -1591,6 +1589,28 @@ final class SeekPreviewLinkResolver {
     private static let failedLifetime: TimeInterval = 30
     private let lock = NSLock()
     private var cache: [String: (direct: String?, at: Date, failed: Bool)] = [:]
+    /// Fork (22 Dec): one lock per link. Before, one lock covered them all, so a slow light copy (up to 21 s)
+    /// held up every picture-maker, also for links already known.
+    private var linkLocks: [String: NSLock] = [:]
+
+    private func saved(_ original: String) -> (found: Bool, direct: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let hit = cache[original],
+              Date().timeIntervalSince(hit.at) < (hit.failed ? Self.failedLifetime : Self.lifetime) else {
+            return (false, nil)
+        }
+        return (true, hit.direct)
+    }
+
+    private func linkLock(for original: String) -> NSLock {
+        lock.lock()
+        defer { lock.unlock() }
+        if let known = linkLocks[original] { return known }
+        let fresh = NSLock()
+        linkLocks[original] = fresh
+        return fresh
+    }
 
     /// The direct address [original] forwards to, or nil when it doesn't forward (or the check failed).
     func directURL(for original: String, headers: [String: String]) -> String? {
@@ -1598,13 +1618,14 @@ final class SeekPreviewLinkResolver {
               let scheme = originalURL.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             return nil
         }
-        // One check at a time: the other picture-makers wait here and reuse the answer.
-        lock.lock()
-        defer { lock.unlock() }
-        if let hit = cache[original],
-           Date().timeIntervalSince(hit.at) < (hit.failed ? Self.failedLifetime : Self.lifetime) {
-            return hit.direct
-        }
+        let known = saved(original)
+        if known.found { return known.direct }
+        // One check at a time for each link: picture-makers of the same link wait here and reuse the answer.
+        let own = linkLock(for: original)
+        own.lock()
+        defer { own.unlock() }
+        let checkedMeanwhile = saved(original)
+        if checkedMeanwhile.found { return checkedMeanwhile.direct }
         let started = Date()
         let (finalURL, status) = Self.lookUp(originalURL, headers: headers)
         let took = Int((Date().timeIntervalSince(started) * 1000).rounded())
@@ -1613,7 +1634,9 @@ final class SeekPreviewLinkResolver {
         if let finalURL, finalURL.absoluteString != original, finalURL.host != nil {
             direct = finalURL.absoluteString
         }
+        lock.lock()
         cache[original] = (direct, Date(), finalURL == nil)
+        lock.unlock()
         if let direct, let to = URL(string: direct)?.host {
             InAppLogBridge.shared.info(
                 tag: "Player/SeekPreview/Link",

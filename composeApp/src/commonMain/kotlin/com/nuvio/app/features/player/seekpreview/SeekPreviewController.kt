@@ -20,6 +20,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -33,7 +34,8 @@ import kotlin.time.TimeSource.Monotonic.ValueTimeMark
 // Fork: 768 px = the 256-point preview on a 3x iPhone screen (was 320).
 private const val FrameMaxWidthPx = FullSetWidthPx
 
-private const val MaxCachedFrames = 100
+// Fork (22 Dec): was 100 pictures of about 1.3 MB each; now by the phone's memory.
+private val MaxCachedFrames: Int get() = if (seekPreviewSmallPhone()) 10 else 24
 
 private const val MinBucketMs = 1_000L
 private const val MaxBucketMs = 5_000L
@@ -139,6 +141,19 @@ internal class SeekPreviewController(
         SeekPreviewOpening.startHintMs = startHintMs.coerceAtLeast(0L)
         fullSet?.prewarm()
         SeekPreviewOpening.current = this
+        // Fork (22 Dec): an iOS memory warning now really gives memory back (before, the seek bar only paused).
+        scope.launch {
+            SeekPreviewMemoryPressure.warnings.drop(1).collect {
+                val pictures = cache.size + feedCache.size + pausePictures.size + (fullSet?.decodedCount ?: 0)
+                cache.clear()
+                feedCache.clear()
+                pausePictures.clear()
+                fullSet?.freeMemory()
+                requests.value = null
+                if (source != null) releaseConnection()
+                InAppLogger.info(LogTag, "iOS says memory is low: $pictures pictures and the seek bar's connections released")
+            }
+        }
     }
 
     /** Fork: the exact time of the frame behind the saved picture at [second], when known. */
@@ -195,9 +210,6 @@ internal class SeekPreviewController(
         dragRunSecond = -1; dragLongestRunS = 0; dragLongestRunAt = -1
         return line
     }
-
-    /** Fork: the saved picture's second closest to [positionMs] (within a minute), or null. */
-    fun nearestSavedSecond(positionMs: Long): Int? = fullSet?.nearestSecond(positionMs)
 
     /** Fork: seek-bar pictures ready for the opening screen (null when there's no picture set). */
     fun openingStatus(anchorMs: Long): SeekPreviewOpeningStatus? = fullSet?.openingStatus(anchorMs)
@@ -368,6 +380,12 @@ internal class SeekPreviewController(
             requests.value = null
             return
         }
+        // Fork (22 Dec): not while the seek bar must stay quiet (memory low or very hot): this
+        // reader opened one more connection and decoder exactly then.
+        if (fullSet?.fingerReaderAllowed() == false) {
+            requests.value = null
+            return
+        }
         requests.value = bucket
         if (worker == null) worker = scope.launch { decodeRequests() }
     }
@@ -416,7 +434,7 @@ internal class SeekPreviewController(
             return
         }
         // Fork: no separate reader to warm up while the background picture-makers run.
-        if (usesPictureMakersForFinger()) return
+        if (usesPictureMakersForFinger() || fullSet?.fingerReaderAllowed() == false) return
         releaseJob?.cancel()
         warmJob?.cancel()
         warmJob = scope.launch {

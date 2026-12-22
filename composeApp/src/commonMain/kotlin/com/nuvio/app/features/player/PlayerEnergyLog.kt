@@ -41,6 +41,8 @@ internal fun PlayerScreenRuntime.BindEnergyLog() {
             val sinceLast = lastLine?.elapsedNow()?.inWholeMilliseconds
             val due = if (sinceLast == null) started.elapsedNow().inWholeMilliseconds >= FirstLineAfterMs else sinceLast >= LineEveryMs
             if (changed || due) {
+                controller.refreshDiagnostics()
+                delay(700)
                 val header = if (changed) {
                     "phone got ${if (thermal > lastThermal) "WARMER" else "cooler"} (${thermalName(lastThermal)} -> ${thermalName(thermal)}); right now"
                 } else {

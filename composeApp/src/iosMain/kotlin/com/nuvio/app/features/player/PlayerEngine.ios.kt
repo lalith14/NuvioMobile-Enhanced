@@ -155,6 +155,8 @@ actual fun PlatformPlayerSurface(
 
             override fun diagnostics(): String? = bridge.diagnosticsLine()
 
+            override fun refreshDiagnostics() = bridge.refreshDiagnostics()
+
             override val keepsPlaybackInBackground: Boolean
                 get() = bridge.getKeepsPlaybackInBackground()
 

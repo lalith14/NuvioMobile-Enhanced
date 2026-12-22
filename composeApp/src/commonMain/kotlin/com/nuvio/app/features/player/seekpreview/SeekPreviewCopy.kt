@@ -210,7 +210,7 @@ internal object SeekPreviewCopies {
         candidates: List<SeekPreviewCopyCandidate>,
         ownDurationMs: Long,
         checks: suspend () -> List<SeekPreviewCheckPicture>?,
-        open: (SeekPreviewCopyCandidate) -> SeekPreviewFrameSource?,
+        open: suspend (SeekPreviewCopyCandidate) -> SeekPreviewFrameSource?,
         warmUpMs: Long,
         widthPx: Int,
     ): SeekPreviewCopyMatch? = coroutineScope {

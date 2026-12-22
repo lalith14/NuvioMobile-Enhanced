@@ -117,6 +117,8 @@ interface NuvioPlayerBridge {
     fun bufferedAheadMs(): Long
     /** Fork: one line on what uses power right now (processor use, decoder, heat, battery, screen recording). */
     fun diagnosticsLine(): String
+    /** Fork (22 Dec): reads the player's part of [diagnosticsLine] in the background, ready a moment later. */
+    fun refreshDiagnostics()
     /** Fork: where the next loaded file starts (ms, 0 = beginning), so a resume opens there directly. */
     fun setStartPositionMs(positionMs: Long)
     fun getBufferedMs(): Long
