@@ -347,7 +347,6 @@ internal class SeekPreviewController(
         trimJob?.cancel()
         if (!dragLogged) {
             dragLogged = true
-            fullSet?.barTouched()
             if (SeekPreviewLog.detailed) {
                 InAppLogger.debug(LogTag, "drag started at ${bucket / 1000}s; ${fullSet?.count ?: 0} saved pictures so far")
             }

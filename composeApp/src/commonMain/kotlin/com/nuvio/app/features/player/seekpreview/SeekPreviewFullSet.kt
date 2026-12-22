@@ -338,8 +338,6 @@ internal class SeekPreviewFullSet(
         scope.launch(Dispatchers.IO) { cleanUp(keep = setId) }
         // A resume jump can arrive before the length is known; start there if so.
         planAnchorS = wantedAnchorS.takeIf { it >= 0 } ?: (anchorMs / 1000L).toInt()
-        // Fork (22 Dec): the bar is hardly ever used: only a few pictures until it's touched.
-        fewPictures = !local && !barUsed && SeekPreviewUse.rarelyUsed()
         val plan = plan(durationS, planAnchorS)
         queue = plan.filter { it !in available }.iterator()
         val sweep = sweepPlan(durationS, planAnchorS).filter { it !in available }
@@ -355,7 +353,6 @@ internal class SeekPreviewFullSet(
             "set $setId: ${available.size} pictures already on the phone (${baseLine()}), " +
                 "${if (local) "file on the phone" else if (linkKey.isNotEmpty()) "kept while the link is remembered" else "no remembered link, kept 24 h"}; " +
                 "up to $Workers picture-makers at ${FullSetWidthPx}px (they wait when there's nothing to do); " +
-                (if (fewPictures) "few pictures (seek bar not used in the last videos; the first touch makes the rest); " else "") +
                 "whole-bar pass ${if (covered) "already done" else "${sweep.size} pictures to go"}; " +
                 "detailed logs ${if (verbose) "on" else "off"}",
         )
@@ -428,32 +425,7 @@ internal class SeekPreviewFullSet(
         }
     }
 
-    /** Fork (22 Dec): the seek bar was hardly used lately: pictures only around here and every 5 minutes. */
-    @Volatile
-    private var fewPictures = false
-    private var barUsed = false
-
-    /** Fork (22 Dec): the finger is on the bar: from now on the whole bar gets its pictures. */
-    fun barTouched() {
-        if (barUsed) return
-        barUsed = true
-        SeekPreviewUse.touched()
-        if (!fewPictures) return
-        fewPictures = false
-        scope.launch {
-            val left = queueLock.withLock {
-                val sweep = sweepPlan(durationS, planAnchorS, halfMinute = onCopy).filter { isWanted(it) }
-                sweepQueue = sweep.iterator()
-                covered = sweep.isEmpty()
-                queue = plan(durationS, planAnchorS).filter { isWanted(it) }.iterator()
-                sweep.size
-            }
-            InAppLogger.info(Tag, "seek bar touched: making the whole bar's pictures now ($left to go)")
-        }
-    }
-
     fun stop() {
-        if (!closed && job != null) SeekPreviewUse.closed(started.elapsedNow().inWholeSeconds, barUsed)
         if (!closed && made > 0) runCatching { saveFrameTimes() }
         closed = true
         prewarmJobs.forEach { it.cancel() }
@@ -745,7 +717,7 @@ internal class SeekPreviewFullSet(
                             covered = true
                             InAppLogger.info(
                                 Tag,
-                                "whole bar covered (a picture every ${if (fewPictures) "5 minutes" else "minute"}) after ${started.elapsedNow().inWholeSeconds} s; " +
+                                "whole bar covered (a picture every minute) after ${started.elapsedNow().inWholeSeconds} s; " +
                                     "${available.size} saved",
                             )
                         }
@@ -1590,7 +1562,6 @@ internal class SeekPreviewFullSet(
         val grid = (0..last step FullSetStepS).toList()
         val ordered = LinkedHashSet<Int>()
         grid.filter { it % 300 == 0 }.sortedBy { abs(it - anchorS) }.forEach { ordered += it }
-        if (fewPictures) return ordered.toList()
         grid.filter { it % 60 == 0 }.sortedBy { abs(it - anchorS) }.forEach { ordered += it }
         if (halfMinute) grid.filter { it % BaseStepS == 0 }.sortedBy { abs(it - anchorS) }.forEach { ordered += it }
         return ordered.toList()
@@ -1621,7 +1592,6 @@ internal class SeekPreviewFullSet(
         }
         add(grid.filter { abs(it - anchor) <= FineAroundS })
         add(grid.filter { it % 300 == 0 })
-        if (fewPictures) return ordered.toList()
         add(grid.filter { it % 60 == 0 })
         add(grid.filter { it % BaseStepS == 0 })
         // Fork (11 Dec, lean seek bar): no every-10-s pass across the whole film; 10-s pictures only
