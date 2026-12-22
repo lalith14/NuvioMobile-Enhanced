@@ -82,10 +82,11 @@ internal object ForkSameFile {
         val y = b.info
         if (x.resolution != y.resolution || x.source != y.source || !closeSize(a, b)) return false
         if ((x.junkReason == null) != (y.junkReason == null)) return false
-        // A dub isn't the original, also at the same size.
-        val one = x.languages.codes
-        val two = y.languages.codes
-        if (one.isNotEmpty() && two.isNotEmpty() && !one.containsAll(two) && !two.containsAll(one)) return false
+        // Other languages, or more of them, is another file, also at the same size.
+        val one = x.languages
+        val two = y.languages
+        if (one.multiAudio != two.multiAudio) return false
+        if (one.codes.isNotEmpty() && two.codes.isNotEmpty() && one.codes != two.codes) return false
         if (a.group != null && b.group != null) return a.group == b.group
         val shared = a.words.count { it in b.words }
         return shared >= 5 && shared * 10 >= 8 * (a.words.size + b.words.size - shared)
