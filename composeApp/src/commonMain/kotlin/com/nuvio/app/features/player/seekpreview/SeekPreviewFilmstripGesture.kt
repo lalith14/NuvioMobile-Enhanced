@@ -17,15 +17,19 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.logging.InAppLogger
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToLong
 
 /**
- * Fork (22 Dec): how far the finger has slid up from the seek bar. The film roll peeks out with the
- * finger, clicks open near the top of the slide, and closes when the finger comes back to the bar.
+ * Fork (23 Dec): the finger's slide up from the seek bar opens the ribbon of scenes, a slide down folds it
+ * away again, from wherever the finger is. Before, it only folded within 8 dp of where the finger had started,
+ * so it looked like it never did.
  */
 @Stable
 internal class SeekPreviewPull {
-    /** Where the roll should be: 0 closed .. 1 open; in between it follows the finger. */
+    /** Where the ribbon should be: 0 closed .. 1 open; in between it follows the finger. */
     var target by mutableFloatStateOf(0f)
         private set
     var isOpen by mutableStateOf(false)
@@ -33,7 +37,7 @@ internal class SeekPreviewPull {
 
     /**
      * The finger is on the bar, or was put on it and hasn't been lifted. The slider itself lets go as
-     * soon as the finger leaves its strip before moving sideways: the film roll then closed by itself.
+     * soon as the finger leaves its strip before moving sideways: the pictures then closed by themselves.
      */
     var isDown by mutableStateOf(false)
         private set
@@ -42,9 +46,18 @@ internal class SeekPreviewPull {
     var tookOver = false
         private set
 
-    fun down() {
+    // In dp. The turning point: the lowest place since the ribbon closed, or the highest since it opened.
+    private var turnY = 0f
+    private var lastX = 0f
+    private var lastY = 0f
+
+    fun down(xDp: Float, yDp: Float) {
+        reset()
         tookOver = false
         isDown = true
+        turnY = yDp
+        lastX = xDp
+        lastY = yDp
     }
 
     fun takeOver() {
@@ -55,10 +68,34 @@ internal class SeekPreviewPull {
         isDown = false
     }
 
-    fun slide(upDp: Float) {
-        if (!isOpen && upDp >= OpenDp) isOpen = true
-        if (isOpen && upDp < CloseDp) isOpen = false
-        target = if (isOpen) 1f else ((upDp - StartDp) / (OpenDp - StartDp)).coerceIn(0f, 1f) * PeekShare
+    fun move(xDp: Float, yDp: Float) {
+        val x = xDp - lastX
+        val y = yDp - lastY
+        lastX = xDp
+        lastY = yDp
+        // A finger going sideways drifts up or down without meaning to: that doesn't count.
+        if (abs(x) > abs(y) * 1.2f) turnY += y
+        if (isOpen) {
+            turnY = min(turnY, yDp)
+            val sunk = yDp - turnY
+            if (sunk >= FoldDp) {
+                isOpen = false
+                turnY = yDp
+                target = 0f
+            } else {
+                target = 1f - FollowShare * ((sunk - SlackDp) / (FoldDp - SlackDp)).coerceIn(0f, 1f)
+            }
+        } else {
+            turnY = max(turnY, yDp)
+            val risen = turnY - yDp
+            if (risen >= OpenDp) {
+                isOpen = true
+                turnY = yDp
+                target = 1f
+            } else {
+                target = FollowShare * ((risen - TakeOverDp) / (OpenDp - TakeOverDp)).coerceIn(0f, 1f)
+            }
+        }
     }
 
     fun reset() {
@@ -67,11 +104,12 @@ internal class SeekPreviewPull {
     }
 
     companion object {
-        const val StartDp = 14f
-        const val OpenDp = 40f
-        // Was 24: while dragging sideways a finger sinks that much without meaning to.
-        const val CloseDp = 8f
-        const val PeekShare = 0.45f
+        /** Up this far from the lowest point: open. Down this far from the highest: folded. */
+        const val OpenDp = 36f
+        const val FoldDp = 28f
+        private const val SlackDp = 6f
+        /** How much of the way it follows the finger before it clicks open or shut. */
+        private const val FollowShare = 0.5f
         /** Past a tap's wobble. */
         const val TakeOverDp = 11f
     }
@@ -116,7 +154,7 @@ internal fun rememberSeekPreviewFilmstripGesture(
                     var fromX = 0f
                     var fromMs = 0L
                     var atMs = 0L
-                    pull.down()
+                    pull.down(first.position.x / dpPx, startY / dpPx)
                     try {
                         while (true) {
                             val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == first.id } ?: break
@@ -140,10 +178,10 @@ internal fun rememberSeekPreviewFilmstripGesture(
                                     scrub(next)
                                 }
                             }
-                            pull.slide(upDp)
+                            pull.move(change.position.x / dpPx, change.position.y / dpPx)
                         }
                         if (pull.tookOver && atMs >= 0L) {
-                            InAppLogger.debug("Player/SeekPreview", "slid up and let go at ${atMs / 1000L}s (roll ${if (pull.isOpen) "open" else "closed"})")
+                            InAppLogger.debug("Player/SeekPreview", "slid up and let go at ${atMs / 1000L}s (ribbon ${if (pull.isOpen) "open" else "closed"})")
                             finish(atMs)
                         }
                     } finally {

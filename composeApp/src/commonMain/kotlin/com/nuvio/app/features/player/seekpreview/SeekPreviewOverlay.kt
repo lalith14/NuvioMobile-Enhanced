@@ -47,45 +47,42 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nuvio.app.core.logging.InAppLogger
+import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.core.ui.nuvioTypeScale
 import com.nuvio.app.features.player.formatPlaybackTime
 import kotlinx.coroutines.flow.first
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 private const val DefaultAspectRatio = 16f / 9f
 
 // Fork: Netflix-size on a 15 Pro Max held sideways (932 pt wide): about a quarter of the width.
-// The middle picture, then the 1st, 2nd and 3rd beside it.
-private val WideSizes = listOf(256.dp, 140.dp, 100.dp, 60.dp)
-private val NarrowSizes = listOf(176.dp, 80.dp, 60.dp, 40.dp)
 private val BubbleWidth = 256.dp
+
+// Fork (23 Dec): the small scenes of the ribbon (slide up).
+private val WideTile = 92.dp
+private val NarrowTile = 68.dp
 private val WideFrom = 600.dp
-private val RollFrom = 340.dp
-private val RollGap = 8.dp
+private val RibbonFrom = 300.dp
+private val TileGap = 4.dp
 
 /** Room under the picture for the time. */
 private val LabelRoom = 34.dp
-/** The film roll lifts this much as it opens. */
-private val OpenLift = 10.dp
+/** Between the ribbon and the picture above it. */
+private val RibbonRoom = 9.dp
 
 /** Fork: how far the shown picture may be from the finger before a small loading dot says it's a stand-in. */
 private const val StandInAfterMs = 10_000L // Fork (11 Dec): 10 s, the same distance letting go lands on a picture
 
-/**
- * Fork (22 Dec): the film roll's scenes are 30 s apart, like the saved pictures of the whole bar. With
- * 10 s the same picture stood beside itself two or three times, and it rolled three times as fast.
- */
-private fun sceneAt(positionMs: Long): Int =
-    ((positionMs + SeekPreviewSceneS * 500L) / (SeekPreviewSceneS * 1000L)).toInt()
-
 private enum class CentreNote { None, Dot, Loading }
 
 /**
- * Fork (22 Dec): the picture above the seek bar and its film roll, drawn in one go. The old version
- * swapped one picture for five in a single frame and rebuilt them on every move; now the pictures only
- * move and grow while drawing (nothing is laid out or rebuilt), and nothing is drawn while the finger rests.
+ * Fork (23 Dec): the picture above the seek bar and its ribbon of small scenes, drawn in one go: nothing is
+ * laid out or rebuilt while they move, and nothing is drawn while the finger rests. The big picture always
+ * shows the spot under the finger; the ribbon rises from the bar and glides along with it.
  */
 @Composable
 internal fun SeekPreviewOverlay(
@@ -95,7 +92,7 @@ internal fun SeekPreviewOverlay(
     durationMs: Long,
     modifier: Modifier = Modifier,
     gap: Dp = 12.dp,
-    /** Fork: how far the finger has slid up (the film roll: scenes before and after). */
+    /** Fork: how far the finger has slid up (the ribbon: scenes before and after). */
     pull: SeekPreviewPull? = null,
 ) {
     if (controller == null || durationMs <= 0L) return
@@ -117,29 +114,27 @@ internal fun SeekPreviewOverlay(
     }
 
     BoxWithConstraints(modifier) {
-        val sizes = when {
-            maxWidth >= WideFrom -> WideSizes
-            maxWidth >= RollFrom -> NarrowSizes
-            else -> null
+        val tile = if (maxWidth >= WideFrom) WideTile else NarrowTile
+        val scenes = remember(durationMs, maxWidth) {
+            SeekPreviewScenes.of(durationMs, maxWidth.value, (tile + TileGap).value)
         }
-        SeekPreviewRoll(
+        SeekPreviewPictures(
             controller = controller,
             visible = visible,
             positionMs = positionMs,
             durationMs = durationMs,
-            pull = pull?.takeIf { sizes != null },
-            sizes = sizes ?: NarrowSizes,
+            pull = pull?.takeIf { maxWidth >= RibbonFrom },
+            tile = tile,
+            scenes = scenes,
             gap = gap,
         )
     }
 }
 
 /** What the drawing remembers between frames. */
-private class RollPictures {
-    val motion = SeekPreviewRollMotion()
-    val layout = SeekPreviewRollLayout()
+private class RibbonPictures {
+    val motion = SeekPreviewRibbonMotion()
     val clip = Path()
-    val sizesPx = FloatArray(4)
     var shown: SeekPreviewFrame? = null
     var before: ImageBitmap? = null
     var changedAtNs = 0L
@@ -177,71 +172,82 @@ private class RollPictures {
     }
 
     private fun opened() = motion.open.coerceIn(0f, 1f)
-    fun grow() = motion.size
 
-    /** The big picture's width while the roll opens (it shrinks a little on an upright phone). */
-    fun bigWidth(sizes: List<Dp>, density: Density): Float = with(density) {
-        BubbleWidth.toPx() + (sizes[0].toPx() - BubbleWidth.toPx()) * opened()
-    }
+    fun middleWidth(density: Density): Float = with(density) { BubbleWidth.toPx() } * motion.size
 
-    fun middleWidth(sizes: List<Dp>, density: Density): Float = bigWidth(sizes, density) * grow()
-
-    /** Stays above the finger; near the ends it moves in just enough to show the scene beside it. */
-    fun middleX(positionMs: Long, durationMs: Long, width: Float, sizes: List<Dp>, density: Density): Float = with(density) {
+    /** Stays above the finger, open or not; only the ends of the bar stop it. */
+    fun middleX(positionMs: Long, durationMs: Long, width: Float, density: Density): Float = with(density) {
         val finger = (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) * width
-        val alone = BubbleWidth.toPx() / 2f
-        val besides = sizes[0].toPx() / 2f + RollGap.toPx() + sizes[1].toPx()
-        val edge = (alone + (besides - alone) * opened()).coerceIn(0f, width / 2f)
+        val edge = (BubbleWidth.toPx() / 2f).coerceAtMost(width / 2f)
         finger.coerceIn(edge, width - edge)
     }
 
-    /** Grows out of the bar, from its bottom edge, and lifts a little as the roll opens. */
-    fun middleY(sizes: List<Dp>, gap: Dp, density: Density): Float = with(density) {
-        -(gap + LabelRoom).toPx() - middleWidth(sizes, density) / aspect / 2f - OpenLift.toPx() * opened()
+    /** Its lower edge: above the time, or above the ribbon. It grows out of the bar from there. */
+    fun middleBottom(tile: Dp, gap: Dp, density: Density): Float = with(density) {
+        val closed = gap.toPx() + LabelRoom.toPx()
+        val open = gap.toPx() + tile.toPx() / aspect + RibbonRoom.toPx()
+        -(closed + (open - closed) * opened())
+    }
+
+    fun middleY(tile: Dp, gap: Dp, density: Density): Float =
+        middleBottom(tile, gap, density) - middleWidth(density) / aspect / 2f
+
+    /** The time: under the picture, or on its lower edge while the ribbon is there. */
+    fun timeTop(height: Int, tile: Dp, gap: Dp, density: Density): Float = with(density) {
+        val closed = -gap.toPx() - height
+        val open = middleBottom(tile, gap, density) - 8.dp.toPx() - height
+        closed + (open - closed) * opened()
     }
 }
 
 @Composable
-private fun SeekPreviewRoll(
+private fun SeekPreviewPictures(
     controller: SeekPreviewController,
     visible: Boolean,
     positionMs: Long,
     durationMs: Long,
     pull: SeekPreviewPull?,
-    sizes: List<Dp>,
+    tile: Dp,
+    scenes: SeekPreviewScenes,
     gap: Dp,
 ) {
+    val accent = MaterialTheme.nuvio.colors.accent
     val haptics = LocalHapticFeedback.current
     val shownNow by rememberUpdatedState(visible)
     // Stays where you let go while the picture fades out.
     var position by remember(controller) { mutableLongStateOf(positionMs) }
     if (visible) position = positionMs
-    val pictures = remember(controller) { RollPictures() }
+    val pictures = remember(controller) { RibbonPictures() }
     var tick by remember(controller) { mutableIntStateOf(0) }
     val pullNow by rememberUpdatedState(pull)
+    val scenesNow by rememberUpdatedState(scenes)
     fun openTarget(): Float = if (shownNow) pullNow?.target ?: 0f else 0f
+    fun filmTarget(): Float = position / 1000f / scenesNow.stepS
+    fun far(): Boolean = controller.frame?.let { abs(it.positionMs - position) > StandInAfterMs } ?: false
 
     // The scenes beside the finger are only opened from the moment you start to slide up.
     val peeking by remember(controller) { derivedStateOf { shownNow && openTarget() > 0f } }
-    LaunchedEffect(controller, peeking) { controller.wantNeighbours(peeking) }
+    LaunchedEffect(controller, peeking, scenes) { controller.wantScenes(if (peeking) scenes else null) }
     val opened by remember(controller) { derivedStateOf { shownNow && pullNow?.isOpen == true } }
     LaunchedEffect(controller, opened) {
-        controller.stripShowing = opened
         if (opened) {
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
             pictures.frames = 0
             pictures.slowFrames = 0
             pictures.movingNs = 0L
-            val centre = sceneAt(position) * SeekPreviewSceneS
-            val have = (-2..2).count { controller.hasSaved(centre + it * SeekPreviewSceneS) }
+            val step = scenes.stepS
+            val centre = (position / 1000f / step).roundToInt() * step
+            val (before, after) = scenes.inSight(position, durationMs)
+            val places = (-before..after).map { centre + it * step }.filter { it >= 0 && it * 1000L <= durationMs }
             InAppLogger.debug(
                 "Player/SeekPreview",
-                "film roll opened at ${centre}s: $have of 5 nearby pictures ready, ${controller.savedCount} saved in all",
+                "ribbon opened at ${centre}s: a scene every $step s, ${places.count { controller.hasSaved(it) }} of ${places.size} " +
+                    "in sight ready, ${controller.savedCount} saved in all",
             )
         } else if (pictures.frames > 0) {
             InAppLogger.debug(
                 "Player/SeekPreview",
-                "film roll closed: ${pictures.frames} frames drawn over ${pictures.movingNs / 1_000_000L} ms of movement, " +
+                "ribbon closed: ${pictures.frames} frames drawn over ${pictures.movingNs / 1_000_000L} ms of movement, " +
                     "${pictures.slowFrames} slow (over 25 ms)",
             )
         }
@@ -253,7 +259,7 @@ private fun SeekPreviewRoll(
         while (true) {
             snapshotFlow {
                 val frame = controller.frame
-                !motion.isResting(shownNow, openTarget(), sceneAt(position)) ||
+                !motion.isResting(shownNow, openTarget(), filmTarget(), far()) ||
                     (shownNow && (frame !== pictures.shown || !pictures.shapeResting(controller)))
             }.first { it }
             var last = 0L
@@ -267,7 +273,7 @@ private fun SeekPreviewRoll(
                         pictures.take(controller.frame, now)
                         pictures.shape(controller, tookNs / 1e9f)
                     }
-                    moving = motion.step(tookNs / 1e9f, shownNow, openTarget(), sceneAt(position)) ||
+                    moving = motion.step(tookNs / 1e9f, shownNow, openTarget(), filmTarget(), far()) ||
                         (shownNow && !pictures.shapeResting(controller))
                     pictures.frames++
                     pictures.movingNs += tookNs
@@ -290,7 +296,7 @@ private fun SeekPreviewRoll(
         Modifier.fillMaxSize().graphicsLayer().drawBehind {
             tick // drawn again when one of these changes
             controller.picturesOpened
-            drawRoll(controller, pictures, sizes, position, durationMs, gap)
+            drawPictures(controller, pictures, tile, scenes, accent, position, durationMs, gap)
         },
     )
     // The time under the picture.
@@ -299,8 +305,8 @@ private fun SeekPreviewRoll(
         positionMs = { position },
         modifier = Modifier.floating(pictures, { tick }) { boxWidth, item ->
             Offset(
-                pictures.middleX(position, durationMs, boxWidth, sizes, this) - item.width / 2f,
-                -gap.toPx() - item.height,
+                pictures.middleX(position, durationMs, boxWidth, this) - item.width / 2f,
+                pictures.timeTop(item.height, tile, gap, this),
             )
         },
     )
@@ -320,10 +326,10 @@ private fun SeekPreviewRoll(
         PreviewLoading(
             small = current == CentreNote.Dot,
             modifier = Modifier.floating(pictures, { tick }) { boxWidth, item ->
-                val x = pictures.middleX(position, durationMs, boxWidth, sizes, this)
-                val y = pictures.middleY(sizes, gap, this)
+                val x = pictures.middleX(position, durationMs, boxWidth, this)
+                val y = pictures.middleY(tile, gap, this)
                 if (current == CentreNote.Dot) {
-                    val width = pictures.middleWidth(sizes, this)
+                    val width = pictures.middleWidth(this)
                     val inset = 6.dp.toPx()
                     Offset(x + width / 2f - inset - item.width, y - width / pictures.aspect / 2f + inset)
                 } else {
@@ -336,7 +342,7 @@ private fun SeekPreviewRoll(
 
 /** Puts something above the bar at the spot [at] gives, following the picture without a new layout. */
 private fun Modifier.floating(
-    pictures: RollPictures,
+    pictures: RibbonPictures,
     tick: () -> Int,
     at: Density.(boxWidth: Float, item: IntSize) -> Offset,
 ): Modifier = layout { measurable, constraints ->
@@ -351,91 +357,88 @@ private fun Modifier.floating(
     }
 }
 
-private fun DrawScope.drawRoll(
+private fun DrawScope.drawPictures(
     controller: SeekPreviewController,
-    pictures: RollPictures,
-    sizes: List<Dp>,
+    pictures: RibbonPictures,
+    tile: Dp,
+    scenes: SeekPreviewScenes,
+    accent: Color,
     positionMs: Long,
     durationMs: Long,
     gap: Dp,
 ) {
     val motion = pictures.motion
     if (motion.show <= 0f) return
-    val open = motion.open.coerceIn(0f, 1f)
-    val px = pictures.sizesPx
-    for (i in px.indices) px[i] = sizes[i].toPx()
-    px[0] = pictures.bigWidth(sizes, this)
-    val roll = motion.shownRoll
-    pictures.layout.place(roll, open, px, RollGap.toPx())
-    val x = pictures.middleX(positionMs, durationMs, size.width, sizes, this)
-    val y = pictures.middleY(sizes, gap, this)
+    val x = pictures.middleX(positionMs, durationMs, size.width, this)
     val alpha = motion.show.coerceIn(0f, 1f)
-    val rolling = open >= SeekPreviewRollMotion.OpenFrom
-    val scene = nearestScene(roll)
-    val lastScene = (durationMs / (SeekPreviewSceneS * 1000L)).toInt()
-    val middle = SeekPreviewRollLayout.Side
-    if (rolling) {
-        // From the outside in, so the closest pictures lie on top while they slide out.
-        for (away in middle downTo 1) {
-            for (side in -1..1 step 2) {
-                val number = scene + away * side
-                if (number < 0 || number > lastScene) continue
-                val far = abs(number - roll)
-                val fade = (open * 3f).coerceAtMost(1f) * (middle - far).coerceIn(0f, 1f)
-                if (fade <= 0f) continue
-                val i = middle + away * side
-                drawScene(
-                    controller, pictures, number, Offset(x + pictures.layout.centre[i], y),
-                    pictures.layout.width[i], alpha * fade, shade = open * (far * 0.22f).coerceIn(0f, 0.5f), big = false,
-                )
-            }
-        }
+    if (motion.open >= SeekPreviewRibbonMotion.OpenFrom) {
+        drawRibbon(controller, pictures, tile, scenes, accent, x, durationMs, gap, alpha)
     }
-    val at = Offset(x + pictures.layout.centre[middle], y)
-    val width = pictures.layout.width[middle] * pictures.grow()
+    val at = Offset(x, pictures.middleY(tile, gap, this))
+    val width = pictures.middleWidth(this)
     drawSoftShadow(at, width, width / pictures.aspect, alpha)
+    // Fork (11 Dec): a picture more than 10 s from your finger is dimmed, so it doesn't look like
+    // the exact spot (letting go there lands on your finger, not on this picture).
+    val shade = 0.45f * motion.dim
     val frame = pictures.shown
-    val underFinger = scene == sceneAt(positionMs)
-    if (rolling && !underFinger) {
-        // Rolling past other scenes: theirs.
-        drawScene(controller, pictures, scene, at, width, alpha, shade = 0f, big = true)
-        return
-    }
     val before = pictures.before
     if (before != null && motion.fade < 1f) {
-        drawPicture(pictures, before, at, width, alpha, shade = 0f, big = true)
-        frame?.let { drawPicture(pictures, it.bitmap, at, width, alpha * motion.fade, shade = 0f, big = true) }
+        drawPicture(pictures, before, at, width, alpha, shade, big = true)
+        frame?.let { drawPicture(pictures, it.bitmap, at, width, alpha * motion.fade, shade, big = true) }
     } else {
-        // Fork (11 Dec): a picture more than 10 s from your finger is dimmed, so it doesn't look like
-        // the exact spot (letting go there lands on your finger, not on this picture).
-        drawPicture(pictures, frame?.bitmap, at, width, alpha, shade = if (frame != null && controller.isFar(frame)) 0.45f else 0f, big = true)
+        drawPicture(pictures, frame?.bitmap, at, width, alpha, shade, big = true)
     }
 }
 
-/**
- * The saved picture of scene [number]; in the middle also one from the next scene, darker, until it's
- * there. Beside it never: a faint empty place instead of the same picture twice.
- */
-private fun DrawScope.drawScene(
+/** The small scenes: they rise from the bar and glide past under the big picture, the one it's on framed. */
+private fun DrawScope.drawRibbon(
     controller: SeekPreviewController,
-    pictures: RollPictures,
-    number: Int,
-    centre: Offset,
-    width: Float,
+    pictures: RibbonPictures,
+    tile: Dp,
+    scenes: SeekPreviewScenes,
+    accent: Color,
+    x: Float,
+    durationMs: Long,
+    gap: Dp,
     alpha: Float,
-    shade: Float,
-    big: Boolean,
 ) {
-    val second = number * SeekPreviewSceneS
-    val exact = controller.scenePicture(second, 10)
-    val picture = exact ?: if (big) controller.scenePicture(second, SeekPreviewSceneS) else null
-    val standIn = picture != null && exact == null
-    val seen = if (picture == null && !big) alpha * 0.35f else alpha
-    drawPicture(pictures, picture, centre, width, seen, (if (standIn) shade + 0.25f else shade).coerceAtMost(0.9f), big)
+    val motion = pictures.motion
+    val open = motion.open.coerceIn(0f, 1f)
+    val width = tile.toPx()
+    val height = width / pictures.aspect
+    val pitch = width + TileGap.toPx()
+    val y = -gap.toPx() - height / 2f + (1f - open) * height
+    val seen = alpha * (open * 1.6f).coerceAtMost(1f)
+    val last = (durationMs / 1000L / scenes.stepS).toInt()
+    val from = ceil(motion.film - (x + width / 2f) / pitch).toInt().coerceAtLeast(0)
+    val to = floor(motion.film + (size.width - x + width / 2f) / pitch).toInt().coerceAtMost(last)
+    for (number in from..to) {
+        val centre = Offset(x + (number - motion.film) * pitch, y)
+        // Fades at the ends of the bar instead of being cut off.
+        val inside = ((min(centre.x, size.width - centre.x) + width / 2f) / width).coerceIn(0f, 1f)
+        if (inside <= 0f) continue
+        val away = abs(number - motion.film)
+        val picture = controller.scenePicture(number * scenes.stepS, scenes.ownS)
+        // Not there yet: a faint empty place, never another scene's picture.
+        val visible = seen * inside * if (picture == null) 0.35f else 1f
+        drawPicture(pictures, picture, centre, width, visible, shade = (away * 0.6f).coerceAtMost(0.38f), big = false)
+        // The frame passes smoothly from one scene to the next.
+        val framed = (1.7f - 2.4f * away).coerceIn(0f, 1f)
+        if (framed > 0f) {
+            drawRoundRect(
+                color = accent,
+                topLeft = Offset(centre.x - width / 2f, y - height / 2f),
+                size = Size(width, height),
+                cornerRadius = CornerRadius(8.dp.toPx().coerceAtMost(height / 4f)),
+                alpha = seen * inside * framed,
+                style = Stroke(2.5.dp.toPx()),
+            )
+        }
+    }
 }
 
 private fun DrawScope.drawPicture(
-    pictures: RollPictures,
+    pictures: RibbonPictures,
     bitmap: ImageBitmap?,
     centre: Offset,
     width: Float,

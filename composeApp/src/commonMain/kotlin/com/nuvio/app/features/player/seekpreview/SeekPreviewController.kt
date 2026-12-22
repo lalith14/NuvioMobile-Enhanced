@@ -29,6 +29,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.time.TimeSource
 import kotlin.time.TimeSource.Monotonic.ValueTimeMark
 
@@ -76,12 +77,6 @@ private const val SharpAfterMs = 140L
 /** Fork (22 Dec): this many pictures ahead of the finger are opened too. */
 private const val PicturesAhead = 4
 private const val MaxFingerStepS = 300
-
-/** Fork (22 Dec): the film roll shows 3 scenes each side, one every 30 s. */
-private const val SceneSides = 3
-internal const val SeekPreviewSceneS = 30
-/** A picture this close counts as the scene's own. */
-private const val SceneOwnS = 10
 
 /** Fork (11 Dec): 10 s, the same distance letting go lands on a picture. */
 private const val FarFromFingerMs = 10_000L
@@ -275,16 +270,13 @@ internal class SeekPreviewController(
     var pauseFrameMs by mutableStateOf(-1L)
         private set
 
-    /** Fork (12 Dec): true while the filmstrip is open (then there's no pause picture). */
-    var stripShowing = false
-
     private var pauseKey = -1L
     private var pauseJob: Job? = null
     private val pausePictures = LinkedHashMap<Long, SeekPreviewFrame>()
 
     /** Fork (12 Dec): where letting go at [targetMs] should start: the pause picture's own frame, or null. */
     fun pauseLandingMs(targetMs: Long): Long? =
-        pauseFrameMs.takeIf { it >= 0L && !stripShowing && abs(it - targetMs) <= PauseLandWithinMs }
+        pauseFrameMs.takeIf { it >= 0L && abs(it - targetMs) <= PauseLandWithinMs }
 
     /** Fork (12 Dec): when the finger rests on one second, make the exact picture there (once per second). */
     private fun watchForPause(positionMs: Long, durationMs: Long): Boolean {
@@ -294,7 +286,6 @@ internal class SeekPreviewController(
         pauseJob?.cancel()
         pauseFrameMs = -1L
         val set = fullSet ?: return false
-        if (stripShowing) return false
         pausePictures[key]?.let { saved ->
             // Already made for this second earlier in the drag: show it at once.
             sharpJob?.cancel()
@@ -305,13 +296,13 @@ internal class SeekPreviewController(
         val atMs = positionMs.coerceIn(0L, durationMs)
         pauseJob = scope.launch {
             delay(PauseAfterMs)
-            if (!scrubbing || pauseKey != key || stripShowing) return@launch
+            if (!scrubbing || pauseKey != key) return@launch
             val started = TimeSource.Monotonic.markNow()
             val made = set.pausePicture(atMs) ?: return@launch
             val pictureFrame = SeekPreviewFrame(made.first, made.second)
             pausePictures[key] = pictureFrame
             while (pausePictures.size > MaxPausePictures) pausePictures.remove(pausePictures.keys.first())
-            if (!scrubbing || pauseKey != key || stripShowing) return@launch
+            if (!scrubbing || pauseKey != key) return@launch
             sharpJob?.cancel()
             frame = pictureFrame
             // Only landable (and its time shown) when its key frame is close to the finger; some files
@@ -481,7 +472,7 @@ internal class SeekPreviewController(
         sharpJob?.cancel()
         fingerSecond = -1
         fingerStepS = 0
-        neighboursWanted = false
+        scenesWanted = null
         unreadable.clear()
         trimJob?.cancel()
         if (fullSet != null) {
@@ -669,7 +660,7 @@ internal class SeekPreviewController(
     // up for the whole drag. Now one is opened at a time, always to the end, and the next one is
     // whatever the finger is on by then; after that the next few in the finger's direction.
 
-    /** Goes up when a saved picture was opened, so the film roll is drawn again. */
+    /** Goes up when a saved picture was opened, so the ribbon is drawn again. */
     var picturesOpened by mutableIntStateOf(0)
         private set
     private var openJob: Job? = null
@@ -679,7 +670,7 @@ internal class SeekPreviewController(
     private var fingerStepS = 0
     private var fingerMs = 0L
     private var filmLengthMs = 0L
-    private var neighboursWanted = false
+    private var scenesWanted: SeekPreviewScenes? = null
     private val unreadable = HashSet<Int>()
     private var trimJob: Job? = null
 
@@ -693,10 +684,10 @@ internal class SeekPreviewController(
     private var dragWaitingSince: ValueTimeMark? = null
     private var dragWaitMaxMs = 0L
 
-    /** The finger slid up a little: also open the scenes beside it. */
-    fun wantNeighbours(wanted: Boolean) {
-        neighboursWanted = wanted
-        if (wanted) openPictures()
+    /** The finger slid up a little: also open the ribbon's scenes that are in sight. */
+    fun wantScenes(scenes: SeekPreviewScenes?) {
+        scenesWanted = scenes
+        if (scenes != null) openPictures()
     }
 
     /** Only what's already opened; safe to ask while drawing. */
@@ -775,19 +766,21 @@ internal class SeekPreviewController(
         }
     }
 
-    /** First the picture under the finger, then (film roll) the ones beside it, then the next few ahead. */
+    /** First the picture under the finger, then (ribbon) the scenes in sight, closest first, then the next few ahead. */
     private fun nextToOpen(set: SeekPreviewFullSet): Int? {
         fun missing(second: Int?): Boolean = second != null && second !in unreadable && set.opened(second) == null
         val finger = fingerSecond.takeIf { it >= 0 } ?: return null
         if (missing(finger)) return finger
         val way = if (fingerStepS < 0) -1 else 1
-        if (neighboursWanted) {
-            val scene = ((fingerMs + SeekPreviewSceneS * 500L) / (SeekPreviewSceneS * 1000L)).toInt() * SeekPreviewSceneS
-            for (away in 0..SceneSides) {
+        scenesWanted?.let { scenes ->
+            val scene = (fingerMs / 1000f / scenes.stepS).roundToInt()
+            val (before, after) = scenes.inSight(fingerMs, filmLengthMs)
+            for (away in 0..maxOf(before, after)) {
                 for (side in intArrayOf(way, -way)) {
-                    val second = scene + away * side * SeekPreviewSceneS
+                    if (away > (if (side < 0) before else after)) continue
+                    val second = (scene + away * side) * scenes.stepS
                     if (second < 0 || second * 1000L > filmLengthMs) continue
-                    val closest = set.nearestSecond(second * 1000L, SceneOwnS)
+                    val closest = set.nearestSecond(second * 1000L, scenes.ownS)
                     if (missing(closest)) return closest
                 }
             }
