@@ -51,6 +51,7 @@ import com.nuvio.app.core.ui.themePalette
 import com.nuvio.app.core.ui.nuvioTypeScale
 import com.nuvio.app.features.player.seekpreview.SeekPreviewController
 import com.nuvio.app.features.player.seekpreview.SeekPreviewOverlay
+import com.nuvio.app.features.player.seekpreview.SeekPreviewPull
 import com.nuvio.app.features.player.seekpreview.rememberSeekPreviewFilmstripGesture
 import com.nuvio.app.features.streams.StreamBadge
 import nuvio.composeapp.generated.resources.*
@@ -155,7 +156,8 @@ internal fun PlayerTimeline(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val isDragged by interactionSource.collectIsDraggedAsState()
-    val isInteracting = enabled && durationMs > 0L && (isPressed || isDragged)
+    val pull = remember { SeekPreviewPull() }
+    val isInteracting = enabled && durationMs > 0L && (isPressed || isDragged || pull.isDown)
     ReportTimelineTouch(isInteracting, onTouchChange)
     val trackThickness by animateDpAsState(
         targetValue = if (isInteracting) 10.dp else 6.dp,
@@ -168,27 +170,44 @@ internal fun PlayerTimeline(
     val sliderValue = displayedPositionMs.coerceIn(0L, durationMs).toFloat()
     SideEffect { if (sliderState.value != sliderValue) sliderState.value = sliderValue }
 
-    val filmstrip = rememberSeekPreviewFilmstripGesture(
+    val slideUp = rememberSeekPreviewFilmstripGesture(
+        pull = pull,
         controller = seekPreview,
         enabled = enabled && durationMs > 0L,
         isInteracting = isInteracting,
+        isDragged = isDragged,
+        positionMs = displayedPositionMs,
+        durationMs = durationMs,
+        thumbInset = 0.dp,
+        onScrub = { position ->
+            scrubPosition = position
+            onScrubChange(position)
+        },
+        onFinish = { position ->
+            onScrubFinished(position)
+            scrubPosition = null
+        },
     )
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Box(
             // Fork (12 Dec): counted for the energy log, to find what redraws the controls.
-            filmstrip.modifier.meterRedraws("seek bar"),
+            slideUp.meterRedraws("seek bar"),
         ) {
             Slider(
                 state = sliderState,
                 onValueChange = { value ->
-                    val position = value.toLong().coerceIn(0L, durationMs)
-                    scrubPosition = position
-                    onScrubChange(position)
+                    if (!pull.tookOver) {
+                        val position = value.toLong().coerceIn(0L, durationMs)
+                        scrubPosition = position
+                        onScrubChange(position)
+                    }
                 },
                 onValueChangeFinished = {
-                    onScrubFinished((scrubPosition ?: displayedPositionMs).coerceIn(0L, durationMs))
-                    scrubPosition = null
+                    if (!pull.tookOver) {
+                        onScrubFinished((scrubPosition ?: displayedPositionMs).coerceIn(0L, durationMs))
+                        scrubPosition = null
+                    }
                 },
                 enabled = enabled && durationMs > 0L,
                 interactionSource = interactionSource,
@@ -243,7 +262,7 @@ internal fun PlayerTimeline(
                 active = isInteracting,
                 positionMs = displayedPositionMs.coerceIn(0L, durationMs),
                 durationMs = durationMs,
-                pull = filmstrip.pull,
+                pull = pull,
                 modifier = Modifier.matchParentSize(),
             )
         }

@@ -555,9 +555,7 @@ private fun MobileStreamsLayout(
                     StreamList(
                         uiState = smartStreams?.result?.listState ?: listUiState.uiState,
                         smartStreams = smartStreams?.result?.sortedStreams,
-                        bestStream = smartStreams?.result?.best?.stream,
                         smartNotes = smartStreams?.result?.notes.orEmpty(),
-                        smartAlsoOn = smartStreams?.result?.alsoOn.orEmpty(),
                         onWifi = smartStreams?.device?.onWifi ?: true,
                         debridEnabled = debridEnabled,
                         appendInstantServiceToDefaultName = appendInstantServiceToDefaultName,
@@ -800,9 +798,7 @@ internal fun StreamList(
     resumeProgressFraction: Float?,
     modifier: Modifier = Modifier,
     smartStreams: List<StreamItem>? = null,
-    bestStream: StreamItem? = null,
     smartNotes: Map<StreamItem, List<SmartNote>> = emptyMap(),
-    smartAlsoOn: Map<StreamItem, List<String>> = emptyMap(),
     onWifi: Boolean = true,
     header: (@Composable () -> Unit)? = null,
 ) {
@@ -932,9 +928,7 @@ internal fun StreamList(
                 if (smartStreams != null) {
                     smartSortedStreamSection(
                         streams = smartStreams,
-                        bestStream = bestStream,
                         notes = smartNotes,
-                        alsoOn = smartAlsoOn,
                         onWifi = onWifi,
                         debridEnabled = debridEnabled,
                         appendInstantServiceToDefaultName = appendInstantServiceToDefaultName,

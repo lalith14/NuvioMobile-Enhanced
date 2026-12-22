@@ -60,6 +60,8 @@ internal data class SmartStreamInfo(
     val imax: Boolean = false,
     /** Fork (11 Dec): 50/60 fps film (usually made smoother by software). */
     val highFrameRate: Boolean = false,
+    /** Fork (22 Dec): the file's name is a longer title ("Your Friends and Neighbors" listed under Friends). */
+    val otherTitle: Boolean = false,
 ) {
     fun summary(instantLabel: String?): String = listOfNotNull(
         resolution?.label,
@@ -179,14 +181,13 @@ internal object SmartStreamQuality {
             if (list.size > 1 && list.last() == list.dropLast(1).joinToString(" ")) list.dropLast(1) else list
         }
         // Fork (22 Dec): each addon text on its own line, without the title's own words.
-        val raw = title.strip(
-            ForkTitleWords.withoutApostrophes(
-                buildList {
-                    addAll(candidates)
-                    stream.badges.forEach { add(it.name) }
-                }.joinToString("\n").lowercase(),
-            ),
+        val whole = ForkTitleWords.withoutApostrophes(
+            buildList {
+                addAll(candidates)
+                stream.badges.forEach { add(it.name) }
+            }.joinToString("\n").lowercase(),
         )
+        val raw = title.strip(whole)
         val text = raw.replace(separators, " ").replace('\n', ' ')
         val after = ForkTitleWords.afterTitle(raw)
         val details = after.replace(separators, " ").replace('\n', ' ')
@@ -208,8 +209,14 @@ internal object SmartStreamQuality {
             smallEncodeGroup = smallEncoders.containsMatchIn(text),
             imax = imaxWord.containsMatchIn(text),
             highFrameRate = highFps.containsMatchIn(text),
+            otherTitle = title.isAnotherSeries(texts(stream)),
         )
     }
+
+    /** The addon's own texts, line breaks kept (the badge texts above are joined into one line). */
+    private fun texts(stream: StreamItem): String = ForkTitleWords.withoutApostrophes(
+        listOfNotNull(stream.behaviorHints.filename, stream.title, stream.description).joinToString("\n").lowercase(),
+    )
 
     /**
      * Fork (11 Dec): why a release is junk, or null. Camera copies (as before), AI-processed files (AI

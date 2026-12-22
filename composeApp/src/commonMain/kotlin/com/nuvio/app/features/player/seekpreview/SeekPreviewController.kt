@@ -77,9 +77,11 @@ private const val SharpAfterMs = 140L
 private const val PicturesAhead = 4
 private const val MaxFingerStepS = 300
 
-/** Fork (22 Dec): the film roll shows 3 scenes each side, with stand-ins up to 30 s away. */
+/** Fork (22 Dec): the film roll shows 3 scenes each side, one every 30 s. */
 private const val SceneSides = 3
-private const val SceneStandInS = 30
+internal const val SeekPreviewSceneS = 30
+/** A picture this close counts as the scene's own. */
+private const val SceneOwnS = 10
 
 /** Fork (11 Dec): 10 s, the same distance letting go lands on a picture. */
 private const val FarFromFingerMs = 10_000L
@@ -700,10 +702,13 @@ internal class SeekPreviewController(
     /** Only what's already opened; safe to ask while drawing. */
     fun openedPicture(second: Int): ImageBitmap? = fullSet?.opened(second)
 
-    /** The opened picture closest to [second], within 30 s. */
-    fun scenePicture(second: Int): ImageBitmap? {
+    /** Width / height of the film without its black bars, or 0 until it's known. */
+    val filmShape: Float get() = fullSet?.filmShape ?: 0f
+
+    /** The opened picture closest to [second], at most [withinS] away. */
+    fun scenePicture(second: Int, withinS: Int): ImageBitmap? {
         val set = fullSet ?: return null
-        for (away in 0..SceneStandInS step FullSetStepS) {
+        for (away in 0..withinS step FullSetStepS) {
             set.opened(second + away)?.let { return it }
             set.opened(second - away)?.let { return it }
         }
@@ -777,12 +782,12 @@ internal class SeekPreviewController(
         if (missing(finger)) return finger
         val way = if (fingerStepS < 0) -1 else 1
         if (neighboursWanted) {
-            val scene = ((fingerMs / 1000L + 5L) / 10L).toInt() * FullSetStepS
+            val scene = ((fingerMs + SeekPreviewSceneS * 500L) / (SeekPreviewSceneS * 1000L)).toInt() * SeekPreviewSceneS
             for (away in 0..SceneSides) {
                 for (side in intArrayOf(way, -way)) {
-                    val second = scene + away * side * FullSetStepS
+                    val second = scene + away * side * SeekPreviewSceneS
                     if (second < 0 || second * 1000L > filmLengthMs) continue
-                    val closest = set.nearestSecond(second * 1000L, SceneStandInS)
+                    val closest = set.nearestSecond(second * 1000L, SceneOwnS)
                     if (missing(closest)) return closest
                 }
             }

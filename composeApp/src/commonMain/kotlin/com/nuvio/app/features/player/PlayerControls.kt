@@ -78,6 +78,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import com.nuvio.app.features.player.seekpreview.SeekPreviewPull
 import com.nuvio.app.features.player.seekpreview.rememberSeekPreviewFilmstripGesture
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.graphics.graphicsLayer
@@ -1292,15 +1293,23 @@ internal fun PlayerSeekBar(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val isDragged by interactionSource.collectIsDraggedAsState()
-    val isInteracting = durationMs > 0L && (isPressed || isDragged)
+    val pull = remember { SeekPreviewPull() }
+    val isInteracting = durationMs > 0L && (isPressed || isDragged || pull.isDown)
     ReportTimelineTouch(isInteracting, onTouchChange)
-    val filmstrip = rememberSeekPreviewFilmstripGesture(
+    val slideUp = rememberSeekPreviewFilmstripGesture(
+        pull = pull,
         controller = seekPreview,
         enabled = durationMs > 0L,
         isInteracting = isInteracting,
+        isDragged = isDragged,
+        positionMs = displayedPositionMs,
+        durationMs = durationMs,
+        thumbInset = PlayerTimelineThumbInset,
+        onScrub = onScrubChange,
+        onFinish = onScrubFinished,
     )
     Column(modifier = modifier) {
-        Box(filmstrip.modifier) {
+        Box(slideUp) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1321,8 +1330,8 @@ internal fun PlayerSeekBar(
                         .fillMaxSize()
                         .semantics { contentDescription = seekDescription },
                     state = seekState,
-                    onValueChange = { value -> onScrubChange(value.toLong()) },
-                    onValueChangeFinished = { onScrubFinished(displayedPositionMs.coerceIn(0L, seekDurationMs)) },
+                    onValueChange = { value -> if (!pull.tookOver) onScrubChange(value.toLong()) },
+                    onValueChangeFinished = { if (!pull.tookOver) onScrubFinished(displayedPositionMs.coerceIn(0L, seekDurationMs)) },
                     enabled = durationMs > 0L,
                     interactionSource = interactionSource,
                     track = { sliderState -> PlayerProgressTrack(sliderState, bufferedFraction, chapterMarks) },
@@ -1333,7 +1342,7 @@ internal fun PlayerSeekBar(
                 active = isInteracting,
                 positionMs = displayedPositionMs.coerceIn(0L, seekDurationMs),
                 durationMs = durationMs,
-                pull = filmstrip.pull,
+                pull = pull,
                 modifier = Modifier.matchParentSize(),
             )
         }

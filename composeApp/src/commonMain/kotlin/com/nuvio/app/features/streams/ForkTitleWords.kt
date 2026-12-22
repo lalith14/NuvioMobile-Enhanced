@@ -36,7 +36,38 @@ internal class ForkTitleWords(names: List<String>, val originalLanguage: String?
         rest
     }
 
+    private val titleWords: List<String> = names.firstOrNull()?.let(::plainWords).orEmpty()
+
+    /**
+     * True when every line with an episode number has more words than this series' title after it (or
+     * around it): "Dexter New Blood S01E03" under Dexter. Words only before it don't count ("Star Wars
+     * Andor"), and a name without the title in it neither (it may be the title in another language).
+     */
+    fun isAnotherSeries(texts: String): Boolean {
+        if (titleWords.isEmpty()) return false
+        var longer = false
+        texts.lineSequence().forEach { line ->
+            val episode = episodeMarker.find(line) ?: return@forEach
+            val words = plainWords(line.substring(0, episode.range.first).substringAfterLast('/').replace(inBrackets, " "))
+            if (words.size < titleWords.size) return@forEach
+            val at = (0..words.size - titleWords.size).firstOrNull { words.subList(it, it + titleWords.size) == titleWords } ?: return@forEach
+            if (at + titleWords.size == words.size) return false
+            longer = true
+        }
+        return longer
+    }
+
     companion object {
+        private val episodeMarker = Regex("(?<![a-z0-9])s\\d{1,2}[ ._-]?e\\d{1,3}(?![a-z0-9])")
+        private val inBrackets = Regex("\\[[^\\]]*]|\\([^)]*\\)|\\{[^}]*}")
+        private val fillers = setOf(
+            "the", "a", "an", "us", "uk", "au", "nz", "tv", "show", "series", "season", "seasons", "complete", "final", "part", "vol",
+            "volume", "uncut", "remastered", "extended", "uncensored", "hd", "4k", "uhd", "web", "bluray", "dvd", "proper", "repack",
+        )
+
+        private fun plainWords(text: String): List<String> = withoutApostrophes(text.lowercase()).split(notWord)
+            .filter { it.isNotEmpty() && it !in fillers && !it.all(Char::isDigit) }
+
         val None = ForkTitleWords(emptyList(), null)
         private val notWord = Regex("[^\\p{L}\\p{N}]+")
 

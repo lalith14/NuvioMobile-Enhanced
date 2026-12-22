@@ -73,7 +73,12 @@ private val OpenLift = 10.dp
 /** Fork: how far the shown picture may be from the finger before a small loading dot says it's a stand-in. */
 private const val StandInAfterMs = 10_000L // Fork (11 Dec): 10 s, the same distance letting go lands on a picture
 
-private fun sceneAt(positionMs: Long): Int = ((positionMs / 1000L + 5L) / 10L).toInt()
+/**
+ * Fork (22 Dec): the film roll's scenes are 30 s apart, like the saved pictures of the whole bar. With
+ * 10 s the same picture stood beside itself two or three times, and it rolled three times as fast.
+ */
+private fun sceneAt(positionMs: Long): Int =
+    ((positionMs + SeekPreviewSceneS * 500L) / (SeekPreviewSceneS * 1000L)).toInt()
 
 private enum class CentreNote { None, Dot, Loading }
 
@@ -150,17 +155,29 @@ private class RollPictures {
         shown = frame
         if (frame == null) return
         if (frame.bitmap === last) return
-        val width = frame.bitmap.width
-        val height = frame.bitmap.height
-        if (width > 0 && height > 0) aspect = (width.toFloat() / height).coerceIn(1f, 2.4f)
         // Fork: a new picture fades in over the last one, except while they change quickly (dragging).
         before = last
         if (last != null && nowNs - changedAtNs > 150_000_000L) motion.startFade()
         changedAtNs = nowNs
     }
 
+    /** One shape for the whole film; its first pictures' own until that's known. */
+    fun shapeGoal(controller: SeekPreviewController): Float {
+        val known = controller.filmShape
+        if (known > 0f) return known
+        val picture = controller.frame?.bitmap ?: return aspect
+        return if (picture.width > 0 && picture.height > 0) (picture.width.toFloat() / picture.height).coerceIn(1f, 2.6f) else aspect
+    }
+
+    fun shapeResting(controller: SeekPreviewController): Boolean = abs(shapeGoal(controller) - aspect) < 0.004f
+
+    fun shape(controller: SeekPreviewController, dtS: Float) {
+        val goal = shapeGoal(controller)
+        aspect = if (motion.show < 0.1f || abs(goal - aspect) < 0.004f) goal else aspect + (goal - aspect) * (dtS * 14f).coerceAtMost(1f)
+    }
+
     private fun opened() = motion.open.coerceIn(0f, 1f)
-    fun grow() = 0.6f + 0.4f * motion.show
+    fun grow() = motion.size
 
     /** The big picture's width while the roll opens (it shrinks a little on an upright phone). */
     fun bigWidth(sizes: List<Dp>, density: Density): Float = with(density) {
@@ -215,8 +232,8 @@ private fun SeekPreviewRoll(
             pictures.frames = 0
             pictures.slowFrames = 0
             pictures.movingNs = 0L
-            val centre = sceneAt(position) * 10
-            val have = (-20..20 step 10).count { controller.hasSaved(centre + it) }
+            val centre = sceneAt(position) * SeekPreviewSceneS
+            val have = (-2..2).count { controller.hasSaved(centre + it * SeekPreviewSceneS) }
             InAppLogger.debug(
                 "Player/SeekPreview",
                 "film roll opened at ${centre}s: $have of 5 nearby pictures ready, ${controller.savedCount} saved in all",
@@ -236,7 +253,8 @@ private fun SeekPreviewRoll(
         while (true) {
             snapshotFlow {
                 val frame = controller.frame
-                !motion.isResting(shownNow, openTarget(), sceneAt(position)) || (shownNow && frame !== pictures.shown)
+                !motion.isResting(shownNow, openTarget(), sceneAt(position)) ||
+                    (shownNow && (frame !== pictures.shown || !pictures.shapeResting(controller)))
             }.first { it }
             var last = 0L
             var moving = true
@@ -245,8 +263,12 @@ private fun SeekPreviewRoll(
                     val tookNs = if (last == 0L) 8_000_000L else now - last
                     last = now
                     // The last picture stays while it fades out.
-                    if (shownNow) pictures.take(controller.frame, now)
-                    moving = motion.step(tookNs / 1e9f, shownNow, openTarget(), sceneAt(position))
+                    if (shownNow) {
+                        pictures.take(controller.frame, now)
+                        pictures.shape(controller, tookNs / 1e9f)
+                    }
+                    moving = motion.step(tookNs / 1e9f, shownNow, openTarget(), sceneAt(position)) ||
+                        (shownNow && !pictures.shapeResting(controller))
                     pictures.frames++
                     pictures.movingNs += tookNs
                     if (tookNs > 25_000_000L) pictures.slowFrames++
@@ -285,10 +307,8 @@ private fun SeekPreviewRoll(
     // The loading circle, only while there's no close picture yet.
     val note by remember(controller) {
         derivedStateOf {
-            controller.picturesOpened
             val frame = controller.frame
             when {
-                opened -> if (controller.scenePicture(sceneAt(position) * 10) != null) CentreNote.None else CentreNote.Loading
                 frame == null -> CentreNote.Loading
                 controller.isFar(frame) -> CentreNote.Dot
                 else -> CentreNote.None
@@ -345,13 +365,14 @@ private fun DrawScope.drawRoll(
     val px = pictures.sizesPx
     for (i in px.indices) px[i] = sizes[i].toPx()
     px[0] = pictures.bigWidth(sizes, this)
-    pictures.layout.place(motion.roll, open, px, RollGap.toPx())
+    val roll = motion.shownRoll
+    pictures.layout.place(roll, open, px, RollGap.toPx())
     val x = pictures.middleX(positionMs, durationMs, size.width, sizes, this)
     val y = pictures.middleY(sizes, gap, this)
     val alpha = motion.show.coerceIn(0f, 1f)
     val rolling = open >= SeekPreviewRollMotion.OpenFrom
-    val scene = nearestScene(motion.roll)
-    val lastScene = (durationMs / 10_000L).toInt()
+    val scene = nearestScene(roll)
+    val lastScene = (durationMs / (SeekPreviewSceneS * 1000L)).toInt()
     val middle = SeekPreviewRollLayout.Side
     if (rolling) {
         // From the outside in, so the closest pictures lie on top while they slide out.
@@ -359,7 +380,7 @@ private fun DrawScope.drawRoll(
             for (side in -1..1 step 2) {
                 val number = scene + away * side
                 if (number < 0 || number > lastScene) continue
-                val far = abs(number - motion.roll)
+                val far = abs(number - roll)
                 val fade = (open * 3f).coerceAtMost(1f) * (middle - far).coerceIn(0f, 1f)
                 if (fade <= 0f) continue
                 val i = middle + away * side
@@ -374,7 +395,7 @@ private fun DrawScope.drawRoll(
     val width = pictures.layout.width[middle] * pictures.grow()
     drawSoftShadow(at, width, width / pictures.aspect, alpha)
     val frame = pictures.shown
-    val underFinger = scene == sceneAt(positionMs) && frame != null && abs(frame.positionMs - scene * 10_000L) <= 5_000L
+    val underFinger = scene == sceneAt(positionMs)
     if (rolling && !underFinger) {
         // Rolling past other scenes: theirs.
         drawScene(controller, pictures, scene, at, width, alpha, shade = 0f, big = true)
@@ -391,7 +412,10 @@ private fun DrawScope.drawRoll(
     }
 }
 
-/** The saved picture of scene [number] (every 10 s); the closest one within 30 s, darker, until it's there. */
+/**
+ * The saved picture of scene [number]; in the middle also one from the next scene, darker, until it's
+ * there. Beside it never: a faint empty place instead of the same picture twice.
+ */
 private fun DrawScope.drawScene(
     controller: SeekPreviewController,
     pictures: RollPictures,
@@ -402,11 +426,12 @@ private fun DrawScope.drawScene(
     shade: Float,
     big: Boolean,
 ) {
-    val second = number * 10
-    val exact = controller.openedPicture(second)
-    val picture = exact ?: controller.scenePicture(second)
+    val second = number * SeekPreviewSceneS
+    val exact = controller.scenePicture(second, 10)
+    val picture = exact ?: if (big) controller.scenePicture(second, SeekPreviewSceneS) else null
     val standIn = picture != null && exact == null
-    drawPicture(pictures, picture, centre, width, alpha, (if (standIn) shade + 0.25f else shade).coerceAtMost(0.9f), big)
+    val seen = if (picture == null && !big) alpha * 0.35f else alpha
+    drawPicture(pictures, picture, centre, width, seen, (if (standIn) shade + 0.25f else shade).coerceAtMost(0.9f), big)
 }
 
 private fun DrawScope.drawPicture(

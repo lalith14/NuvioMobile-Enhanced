@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlin.math.log2
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 internal data class SmartRankedStream(
     val stream: StreamItem,
@@ -49,8 +50,6 @@ internal data class SmartStreamsResult(
     val totalCount: Int,
     val emptyBecauseOfFilters: Boolean,
     val notes: Map<StreamItem, List<SmartNote>> = emptyMap(),
-    /** Fork (22 Dec): the other addons that list the same file. */
-    val alsoOn: Map<StreamItem, List<String>> = emptyMap(),
 )
 
 internal data class SmartTarget(
@@ -190,7 +189,9 @@ internal object SmartStreamRanking {
             else -> target.sweetLowMbps
         }
         var high = when (lines) {
-            2160 -> 40.0
+            // Fork (22 Dec): on a phone 4K looks its best from about 12 to 25 Mbps (a 40 GB IMAX file at
+            // 39 Mbps tied with a 20 GB one and came first). Tablets and TVs keep up to 40.
+            2160 -> if (device.screen.externalDisplay || device.screen.isTablet) 40.0 else 25.0
             1080 -> 15.0
             720 -> 6.0
             480 -> 3.0
@@ -271,6 +272,8 @@ internal object SmartStreamRanking {
         val (language, languageLabel) = languageParts(info.languages, target)
         add("language $languageLabel" to language)
 
+        if (info.otherTitle) add("looks like another title" to -40.0)
+
         info.junkReason?.let { add("junk: $it" to -100.0) }
     }
 
@@ -299,7 +302,7 @@ internal object SmartStreamRanking {
 
     private fun sorted(ranked: List<SmartRankedStream>, mode: SmartSortMode): List<SmartRankedStream> = when (mode) {
         SmartSortMode.BEST_MATCH, SmartSortMode.ADDON_ORDER ->
-            ranked.sortedWith(compareByDescending<SmartRankedStream> { it.score }.thenBy { it.index })
+            ranked.sortedWith(bestFirst)
         SmartSortMode.HIGHEST_QUALITY -> ranked.sortedWith(
             // Fork (11 Dec): junk (AI-processed, fake HDR, camera copies) last here too.
             compareBy<SmartRankedStream> { it.info.junkReason != null }
@@ -320,6 +323,11 @@ internal object SmartStreamRanking {
                 .thenBy { it.index },
         )
     }
+
+    /** Fork (22 Dec): the best score; as good as equal (a point) goes to the smaller file. */
+    private val bestFirst = compareByDescending<SmartRankedStream> { it.score.roundToInt() }
+        .thenBy { it.info.sizeBytes ?: Long.MAX_VALUE }
+        .thenBy { it.index }
 
     /** Fork: 2 = HDR10, HDR10+ or Dolby Vision with HDR10 underneath; 1 = Dolby Vision only; 0 = none. */
     private fun forkHdrRank(info: SmartStreamInfo): Int = when {
@@ -470,7 +478,7 @@ internal object SmartStreamRanking {
                 SmartRankedStream(stream, info, score(info, device, target, runtime, ForkBadSources.kindOf(stream)) + bingeBonus, index)
             }
             .filter { matches(it.info, settings.filters.copy(hideLowQuality = true)) }
-            .sortedWith(compareByDescending<SmartRankedStream> { it.score }.thenBy { it.index })
+            .sortedWith(bestFirst)
             .let { all -> all.filter { it.info.instant != SmartInstant.NO }.ifEmpty { all } }
         val best = ranked.firstOrNull()
         val goodEnough = best != null &&
@@ -498,7 +506,7 @@ internal object SmartStreamRanking {
                 SmartRankedStream(stream, info, score(info, device, target, runtime, ForkBadSources.kindOf(stream)), index)
             }
         val decent = candidates.filterNot { it.info.isLowQuality }.ifEmpty { candidates }
-        val top = decent.maxWithOrNull(compareBy<SmartRankedStream> { it.score }.thenByDescending { it.index })
+        val top = decent.minWithOrNull(bestFirst)
         var best = top?.let { SmartPick(it.stream, it.info, reasons(it.info, device, target)) }
 
         // Fork (22 Dec): the junk rules never empty the list: when everything left is "junk", show it.
@@ -511,13 +519,26 @@ internal object SmartStreamRanking {
         val filteredGroups = listState.groups.map { group ->
             group.copy(streams = group.streams.filter { matches(infoOf(it), filters) })
         }
-        val filteredState = listState.copy(groups = filteredGroups)
-        val total = listState.filteredGroups.sumOf { it.streams.size }
+        var filteredState = listState.copy(groups = filteredGroups)
+        var total = listState.filteredGroups.sumOf { it.streams.size }
         var shown = filteredState.filteredGroups.sumOf { it.streams.size }
 
         var notes: Map<StreamItem, List<SmartNote>> = emptyMap()
-        var alsoOn: Map<StreamItem, List<String>> = emptyMap()
         val sortedStreams = if (settings.sortMode == SmartSortMode.ADDON_ORDER) {
+            // Fork (22 Dec): every file once here too, in the first addon that lists it.
+            val visible = filteredState.filteredGroups
+            val ranked = visible.flatMap { it.streams }.mapIndexed { index, stream ->
+                val info = infoOf(stream)
+                SmartRankedStream(stream, info, score(info, device, target, runtime, ForkBadSources.kindOf(stream)), index)
+            }
+            val joined = ForkSameFile.join(ranked)
+            ForkSameFile.remember(joined)
+            val shownAt = joined.associate { card -> minOf(card.shown.index, card.others.minOfOrNull { it.index } ?: Int.MAX_VALUE) to card.shown.stream }
+            var index = 0
+            val once = visible.map { group -> group to group.copy(streams = group.streams.mapNotNull { shownAt[index++] }) }
+            filteredState = filteredState.copy(groups = filteredState.groups.map { group -> once.firstOrNull { it.first === group }?.second ?: group })
+            shown -= ranked.size - joined.size
+            total -= ranked.size - joined.size
             null
         } else {
             val ranked = filteredState.filteredGroups.flatMap { it.streams }.mapIndexed { index, stream ->
@@ -531,10 +552,8 @@ internal object SmartStreamRanking {
             if (!allState.isAnyLoading) ForkSameFile.log(joined)
             val unique = joined.map { it.shown }
             shown -= ordered.size - unique.size
-            alsoOn = joined.mapNotNull { card ->
-                val names = card.others.map { it.stream.addonName }.filter { it != card.shown.stream.addonName }.distinct()
-                if (names.isEmpty()) null else card.shown.stream to names
-            }.toMap()
+            // Repeats aren't streams of their own: "280 of 341" looked like they were still there.
+            total -= ordered.size - unique.size
             // "Best match" is the card that's shown for that file.
             best = best?.let { pick ->
                 joined.firstOrNull { card -> card.shown.stream == pick.stream || card.others.any { it.stream == pick.stream } }
@@ -553,7 +572,6 @@ internal object SmartStreamRanking {
             totalCount = total,
             emptyBecauseOfFilters = total > 0 && shown == 0,
             notes = notes,
-            alsoOn = alsoOn,
         )
     }
 

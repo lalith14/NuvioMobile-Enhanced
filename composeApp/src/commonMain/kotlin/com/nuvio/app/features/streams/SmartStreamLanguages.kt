@@ -231,8 +231,19 @@ internal object SmartTitleLanguage {
     private fun meta(): com.nuvio.app.features.details.MetaDetails? {
         val t = type ?: return null
         val id = metaId ?: return null
-        return runCatching { MetaDetailsRepository.peek(t, id) }.getOrNull()
+        val key = "$t|$id"
+        val now = runCatching { MetaDetailsRepository.peek(t, id) }.getOrNull()
+        // Fork (22 Dec): kept while it's this title: after closing the player the details were gone and
+        // the list was sorted again with the language and length unknown.
+        if (now != null) {
+            kept = key to now
+            return now
+        }
+        return kept?.takeIf { it.first == key }?.second
     }
+
+    @kotlin.concurrent.Volatile
+    private var kept: Pair<String, com.nuvio.app.features.details.MetaDetails>? = null
 
     /** Fork (11 Dec): bumps when the title's details arrive, so the streams page sorts again. */
     val changes = kotlinx.coroutines.flow.MutableStateFlow(0)

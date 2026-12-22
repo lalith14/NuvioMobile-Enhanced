@@ -303,7 +303,12 @@ internal fun SmartStreamControls(
                 SmartSortMode.ADDON_ORDER -> stringResource(Res.string.smart_streams_order_addon)
             }
             Text(
-                text = stringResource(Res.string.smart_streams_count, result.shownCount, result.totalCount, order),
+                // Fork (22 Dec): "x of y" only while filters hide something.
+                text = if (result.shownCount == result.totalCount) {
+                    "${result.shownCount} STREAMS · $order"
+                } else {
+                    stringResource(Res.string.smart_streams_count, result.shownCount, result.totalCount, order)
+                },
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp),
                 color = colors.textMuted,
                 modifier = Modifier.padding(top = 2.dp),
@@ -1048,9 +1053,7 @@ internal fun SmartFiltersEmptyBlock(modifier: Modifier = Modifier) {
 
 internal fun LazyListScope.smartSortedStreamSection(
     streams: List<StreamItem>,
-    bestStream: StreamItem?,
     notes: Map<StreamItem, List<SmartNote>>,
-    alsoOn: Map<StreamItem, List<String>>,
     onWifi: Boolean,
     debridEnabled: Boolean,
     appendInstantServiceToDefaultName: Boolean,
@@ -1081,13 +1084,8 @@ internal fun LazyListScope.smartSortedStreamSection(
             showFileSizeBadges = showFileSizeBadges,
             showAddonLogo = showAddonLogo,
             badgePlacement = badgePlacement,
-            isCurrent = stream == bestStream,
-            currentLabel = if (stream == bestStream) stringResource(Res.string.smart_streams_best_match) else null,
-            note = listOfNotNull(
-                notes[stream]?.takeIf { it.isNotEmpty() }?.let { forkNoteText(it, onWifi) },
-                // Fork (22 Dec): the same file from another addon, joined into this card.
-                alsoOn[stream]?.let { names -> "Also on ${names.take(2).joinToString(", ")}" },
-            ).joinToString(" · ").ifEmpty { null },
+            // Fork (22 Dec, owner): no highlighted "Best match" card: "Play best" above the list is that file.
+            note = notes[stream]?.takeIf { it.isNotEmpty() }?.let { forkNoteText(it, onWifi) },
             onClick = {
                 if (isSelectable) {
                     onStreamSelected(stream, resumePositionMs, resumeProgressFraction)

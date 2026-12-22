@@ -279,9 +279,7 @@ internal fun TabletStreamsLayout(
                             StreamList(
                                 uiState = smartStreams?.result?.listState ?: listUiState.uiState,
                                 smartStreams = smartStreams?.result?.sortedStreams,
-                                bestStream = smartStreams?.result?.best?.stream,
                                 smartNotes = smartStreams?.result?.notes.orEmpty(),
-                                smartAlsoOn = smartStreams?.result?.alsoOn.orEmpty(),
                                 onWifi = smartStreams?.device?.onWifi ?: true,
                                 debridEnabled = debridEnabled,
                                 appendInstantServiceToDefaultName = appendInstantServiceToDefaultName,

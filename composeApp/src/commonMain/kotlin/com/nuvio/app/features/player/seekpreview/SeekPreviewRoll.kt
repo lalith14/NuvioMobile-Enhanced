@@ -4,6 +4,7 @@ import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sign
 
 /**
@@ -27,6 +28,18 @@ internal class SeekPreviewRollMotion {
         private set
     private var rollV = 0f
 
+    /** Size of the pictures: they grow out of the bar; letting go they stay as they are and only fade. */
+    var size = 0.6f
+        private set
+
+    /** Where the pictures are drawn: [roll] with a magnet, so the big one rests over the time. */
+    val shownRoll: Float get() = settled(roll)
+
+    // A fast finger: the pictures change in place instead of rolling (it was always between two scenes).
+    private var quick = false
+    private var wanted = 0f
+    private var restedS = 0f
+
     /** 0..1: how far a new middle picture has faded in over the last one. */
     var fade = 1f
         private set
@@ -35,7 +48,7 @@ internal class SeekPreviewRollMotion {
         if (!visible) {
             show == 0f
         } else {
-            show == 1f && open == openTarget && fade == 1f && (open == 0f || roll == rollTarget.toFloat())
+            show == 1f && open == openTarget && fade == 1f && (open == 0f || (roll == rollTarget.toFloat() && !quick))
         }
 
     fun startFade() {
@@ -60,6 +73,7 @@ internal class SeekPreviewRollMotion {
                 show = 1f
                 showV = 0f
             }
+            size = 0.6f + 0.4f * show
         } else {
             showV = 0f
             show = max(0f, min(show, 1f) - dt / HideS)
@@ -68,8 +82,17 @@ internal class SeekPreviewRollMotion {
                 openV = 0f
                 rollV = 0f
                 fade = 1f
-                return
+                quick = false
+                size = 0.6f
             }
+            // Letting go: everything fades where it is (the roll used to fold up meanwhile).
+            return
+        }
+        if (rollTarget != wanted) {
+            wanted = rollTarget
+            restedS = 0f
+        } else {
+            restedS += dt
         }
         openV += ((openTarget - open) * 520f - 40f * openV) * dt
         open += openV * dt
@@ -81,13 +104,17 @@ internal class SeekPreviewRollMotion {
             // Closed: the middle picture is simply the one under the finger.
             roll = rollTarget
             rollV = 0f
+            quick = false
             return
         }
-        // Far behind a fast finger: skip whole scenes. The pictures' places on the screen stay the
-        // same, so it keeps rolling smoothly instead of jumping or racing.
-        val behind = rollTarget - roll
-        if (abs(behind) > MaxBehind) roll += (floor(abs(behind) - MaxBehind) + 1f) * sign(behind)
-        rollV += ((rollTarget - roll) * 260f - 32f * rollV) * dt
+        if (abs(rollTarget - roll) > MaxBehind) quick = true
+        if (quick) {
+            roll = rollTarget
+            rollV = 0f
+            if (restedS > QuickEndsAfterS) quick = false
+            return
+        }
+        rollV += ((rollTarget - roll) * 620f - 48f * rollV) * dt
         roll += rollV * dt
         if (abs(rollTarget - roll) < 0.002f && abs(rollV) < 0.02f) {
             roll = rollTarget
@@ -98,10 +125,18 @@ internal class SeekPreviewRollMotion {
     companion object {
         /** Below this the roll counts as closed. */
         const val OpenFrom = 0.02f
-        const val MaxBehind = 2.5f
+        const val MaxBehind = 1.35f
+        private const val QuickEndsAfterS = 0.09f
         private const val MaxStepS = 1f / 30f
         private const val HideS = 0.16f
         private const val FadeS = 0.08f
+
+        /** Close to a scene it stays on it; the change to the next one happens quickly in between. */
+        fun settled(roll: Float): Float {
+            val scene = floor(roll + 0.5f)
+            val off = roll - scene
+            return scene + sign(off) * 0.5f * (2f * abs(off)).pow(1.7f)
+        }
     }
 }
 

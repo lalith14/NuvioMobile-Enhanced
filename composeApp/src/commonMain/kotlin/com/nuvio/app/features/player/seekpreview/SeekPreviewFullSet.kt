@@ -1,5 +1,8 @@
 package com.nuvio.app.features.player.seekpreview
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import com.nuvio.app.core.logging.InAppLogger
 import com.nuvio.app.core.ui.smooth.SmoothnessMode
@@ -63,6 +66,8 @@ private const val WorkerRetryRounds = 4
  */
 private val MaxDecodedInMemory: Int get() = if (seekPreviewSmallPhone()) 5 else 10
 private val MaxSmallInMemory: Int get() = if (seekPreviewSmallPhone()) 28 else 60
+/** Fork (22 Dec): the film's shape is read from this many pictures. */
+private const val ShapePictures = 24
 /** Fork (22 Dec): what stays a while after a drag. */
 private const val KeepSmall = 12
 
@@ -218,6 +223,25 @@ internal class SeekPreviewFullSet(
     private val decoded = LinkedHashMap<Int, ImageBitmap>()
     private val small = LinkedHashMap<Int, ImageBitmap>()
     private var halfSizeFailed = false
+
+    /**
+     * Fork (22 Dec): width / height of the film without its black bars (0 until 3 pictures were
+     * looked at). Pictures of the 4K file have the bars, those of a light copy often don't, so the
+     * preview jumped between two shapes.
+     */
+    var filmShape by mutableFloatStateOf(0f)
+        private set
+    private var shapeSeen = 0
+    private var shapeSoFar = Float.MAX_VALUE
+
+    private fun noteShape(shape: Float) {
+        shapeSeen++
+        // Dark scenes look like more bar than there is: the tallest picture is right.
+        if (shape < shapeSoFar) shapeSoFar = shape
+        if (shapeSeen < 3 || abs(filmShape - shapeSoFar) < 0.03f) return
+        filmShape = shapeSoFar
+        InAppLogger.info(Tag, "the film's shape without black bars: ${(shapeSoFar * 100).toInt() / 100.0} : 1 (from $shapeSeen pictures)")
+    }
     private val decodeDispatcher = Dispatchers.Default.limitedParallelism(1)
     private val workDispatcher = Dispatchers.IO.limitedParallelism(Workers)
     private val queueLock = Mutex()
@@ -522,6 +546,8 @@ internal class SeekPreviewFullSet(
         opened(second)?.let { return it }
         val tryHalf = !halfSizeFailed
         var problem: String? = null
+        val measure = shapeSeen < ShapePictures
+        var shape: Float? = null
         val bitmap = withContext(decodeDispatcher) {
             val bytes = SeekPreviewDisk.read(setId, "$second.jpg") ?: return@withContext null
             val half = if (tryHalf) {
@@ -529,8 +555,11 @@ internal class SeekPreviewFullSet(
             } else {
                 null
             }
-            half ?: runCatching { bytes.decodeToImageBitmap() }.getOrNull()
+            val opened = half ?: runCatching { bytes.decodeToImageBitmap() }.getOrNull()
+            if (measure && opened != null) shape = runCatching { shapeWithoutBars(opened) }.getOrNull()
+            opened
         } ?: return null
+        shape?.let(::noteShape)
         problem?.let {
             halfSizeFailed = true
             InAppLogger.warn(Tag, "small pictures can't be opened here, using full size: $it")
@@ -1759,6 +1788,27 @@ internal class SeekPreviewOpeningStatus(
 )
 
 private val DownloadedKb = Regex("(\\d+) KB downloaded")
+
+/** Fork (22 Dec): width / height of [picture] without black bars above and below; null when it's mostly dark. */
+internal fun shapeWithoutBars(picture: ImageBitmap): Float? {
+    val width = picture.width
+    val height = picture.height
+    if (width < 32 || height < 32) return null
+    val row = IntArray(width)
+    fun isBar(y: Int): Boolean {
+        picture.readPixels(row, startX = 0, startY = y, width = width, height = 1)
+        for (x in 0 until width step 5) {
+            val pixel = row[x]
+            if (((pixel shr 16 and 0xFF) * 3 + (pixel shr 8 and 0xFF) * 6 + (pixel and 0xFF)) / 10 > 22) return false
+        }
+        return true
+    }
+    // Bars are the same above and below: both rows must be black.
+    var bar = 0
+    while (bar < height * 3 / 10 && isBar(bar) && isBar(height - 1 - bar)) bar++
+    if (bar >= height * 3 / 10) return null
+    return (width.toFloat() / (height - bar * 2)).coerceIn(1f, 2.6f)
+}
 
 /** Fork: set when a picture took too long. */
 private class Stall {
