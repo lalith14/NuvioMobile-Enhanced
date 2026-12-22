@@ -69,6 +69,8 @@ internal data class SmartTarget(
     /** Fork (22 Dec): a dub before the original audio, and this connection's measured speed (Mbps). */
     val dubsFirst: Boolean = false,
     val connectionMbps: Double? = null,
+    /** Fork (22 Dec): a phone's HDR screen: HDR counts more than 4K's extra detail. */
+    val hdrBefore4K: Boolean = false,
 )
 
 internal object SmartStreamRanking {
@@ -95,6 +97,9 @@ internal object SmartStreamRanking {
             if (!plays4K) append(", 4K too heavy (${device.memoryLabel})")
             append(if (prefer4K) ", 4K preferred" else ", 1080p preferred")
             if (saveData) append(", saving mobile data")
+            if (prefer4K && !saveData && !bigScreen && settings.resolutionLimit == SmartResolutionLimit.AUTO) {
+                append(", HDR counts more than 4K")
+            }
         }
         val lines = when (settings.resolutionLimit) {
             SmartResolutionLimit.AUTO -> if (prefer4K && !saveData) 2160 else 1080
@@ -128,6 +133,8 @@ internal object SmartStreamRanking {
             runtimeSeconds = runCatching { SmartTitleLanguage.runtimeSeconds() }.getOrNull(),
             dubsFirst = settings.dubsFirst,
             connectionMbps = runCatching { ForkConnectionSpeed.mbps(device.onWifi) }.getOrNull(),
+            hdrBefore4K = lines >= 2160 && device.screen.hdr && !bigScreen &&
+                settings.resolutionLimit == SmartResolutionLimit.AUTO,
         )
     }
 
@@ -172,7 +179,11 @@ internal object SmartStreamRanking {
         val countedLines = if (tiny4K) 1080 else lines
         add(
             (info.resolution?.label ?: "resolution?") + (if (tiny4K) " but tiny" else "") to
-                if (countedLines == null) 15.0 else 30.0 * min(countedLines, target.lines).toDouble() / target.lines,
+                when {
+                    countedLines == null -> 15.0
+                    target.hdrBefore4K -> phoneResolutionPoints(countedLines)
+                    else -> 30.0 * min(countedLines, target.lines).toDouble() / target.lines
+                },
         )
         // Fork (22 Dec): 4K that this phone doesn't need: no HDR points either (a 4 GB iPhone 12 got heavy
         // 4K Dolby Vision first: +14 HDR beat the -8 here).
@@ -242,8 +253,8 @@ internal object SmartStreamRanking {
 
         if (info.hdr != null) {
             if (device.screen.hdr && info.hdr in device.screen.hdrFormats) {
-                val bonus = if (forkHdrRank(info) >= 2) 14.0 else 11.0
-                add(info.hdr.label to if (aboveTarget) 0.0 else if (target.saveData || tiny4K) bonus / 2 else bonus)
+                val bonus = (if (forkHdrRank(info) >= 2) 14.0 else 11.0) + if (target.hdrBefore4K) 6.0 else 0.0
+                add(info.hdr.label to if (aboveTarget) 0.0 else if (target.saveData || tiny4K || (lines != null && lines < 1080)) bonus / 2 else bonus)
             } else if (info.hdr == SmartHdr.DOLBY_VISION && !info.dolbyVisionWithHdr10) {
                 add("Dolby Vision only, no HDR screen" to -10.0)
             } else {
@@ -265,7 +276,11 @@ internal object SmartStreamRanking {
                 null -> "source?" to 2.0
             },
         )
-        if (info.smallEncodeGroup) add("small-encode group" to -3.0)
+        val group = info.group
+        when {
+            group != null -> add("${group.trust.words} ${group.name}" to group.trust.points)
+            info.smallEncodeGroup -> add("small-encode group" to -3.0)
+        }
         if (info.imax) add("IMAX" to 2.0)
         if (info.highFrameRate && info.junkReason == null) add("50/60 fps" to -15.0)
 
@@ -275,6 +290,19 @@ internal object SmartStreamRanking {
         if (info.otherTitle) add("looks like another title" to -40.0)
 
         info.junkReason?.let { add("junk: $it" to -100.0) }
+    }
+
+    /**
+     * Fork (22 Dec): a phone in the hand shows about all the eye can resolve (some 95 pixels per degree at
+     * 30 cm), so 4K adds little detail over 1080p there, while HDR is easy to see. 4K without HDR used to
+     * beat 1080p with HDR (30 against 15 + 14); now it's 30 against 22 + 20. 4K with HDR stays first.
+     */
+    private fun phoneResolutionPoints(lines: Int): Double = when {
+        lines >= 2160 -> 30.0
+        lines >= 1080 -> 22.0 + 8.0 * (lines - 1080) / 1080.0
+        // Below 1080p the softer picture does show.
+        lines >= 720 -> 8.0 + 14.0 * (lines - 720) / 360.0
+        else -> 4.0
     }
 
     internal fun matches(info: SmartStreamInfo, filters: SmartStreamFilters): Boolean {

@@ -62,6 +62,8 @@ internal data class SmartStreamInfo(
     val highFrameRate: Boolean = false,
     /** Fork (22 Dec): the file's name is a longer title ("Your Friends and Neighbors" listed under Friends). */
     val otherTitle: Boolean = false,
+    /** Fork (22 Dec): the release group, when it's a known good or a known poor one. */
+    val group: ForkReleaseGroup? = null,
 ) {
     fun summary(instantLabel: String?): String = listOfNotNull(
         resolution?.label,
@@ -193,6 +195,7 @@ internal object SmartStreamQuality {
         val details = after.replace(separators, " ").replace('\n', ' ')
         val parsed = stream.clientResolve?.stream?.raw?.parsed
         val junk = junkReason(text, details, after)
+        val ownTexts = texts(stream)
 
         return SmartStreamInfo(
             resolution = readResolution(text, parsed?.resolution),
@@ -209,7 +212,8 @@ internal object SmartStreamQuality {
             smallEncodeGroup = smallEncoders.containsMatchIn(text),
             imax = imaxWord.containsMatchIn(text),
             highFrameRate = highFps.containsMatchIn(text),
-            otherTitle = title.isAnotherSeries(texts(stream)),
+            otherTitle = title.isAnotherSeries(ownTexts),
+            group = ForkReleaseGroup.read(ownTexts),
         )
     }
 
