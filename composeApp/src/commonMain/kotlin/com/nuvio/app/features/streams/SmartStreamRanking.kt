@@ -49,6 +49,8 @@ internal data class SmartStreamsResult(
     val totalCount: Int,
     val emptyBecauseOfFilters: Boolean,
     val notes: Map<StreamItem, List<SmartNote>> = emptyMap(),
+    /** Fork (22 Dec): the other addons that list the same file. */
+    val alsoOn: Map<StreamItem, List<String>> = emptyMap(),
 )
 
 internal data class SmartTarget(
@@ -290,7 +292,7 @@ internal object SmartStreamRanking {
         val maxGb = filters.maxSizeGb
         if (maxGb != null) {
             val size = info.sizeBytes ?: return false
-            if (size > maxGb * 1_000_000_000L) return false
+            if (size > maxGb * SmartGigabyte) return false
         }
         return true
     }
@@ -497,7 +499,7 @@ internal object SmartStreamRanking {
             }
         val decent = candidates.filterNot { it.info.isLowQuality }.ifEmpty { candidates }
         val top = decent.maxWithOrNull(compareBy<SmartRankedStream> { it.score }.thenByDescending { it.index })
-        val best = top?.let { SmartPick(it.stream, it.info, reasons(it.info, device, target)) }
+        var best = top?.let { SmartPick(it.stream, it.info, reasons(it.info, device, target)) }
 
         // Fork (22 Dec): the junk rules never empty the list: when everything left is "junk", show it.
         val listed = listState.groups.flatMap { it.streams }
@@ -514,6 +516,7 @@ internal object SmartStreamRanking {
         var shown = filteredState.filteredGroups.sumOf { it.streams.size }
 
         var notes: Map<StreamItem, List<SmartNote>> = emptyMap()
+        var alsoOn: Map<StreamItem, List<String>> = emptyMap()
         val sortedStreams = if (settings.sortMode == SmartSortMode.ADDON_ORDER) {
             null
         } else {
@@ -522,8 +525,21 @@ internal object SmartStreamRanking {
                 SmartRankedStream(stream, info, score(info, device, target, runtime, ForkBadSources.kindOf(stream)), index)
             }
             val ordered = sorted(ranked, settings.sortMode)
-            val unique = withoutDuplicates(ordered)
+            // Fork (22 Dec): every file once, whatever addon lists it.
+            val joined = ForkSameFile.join(ordered)
+            ForkSameFile.remember(joined)
+            if (!allState.isAnyLoading) ForkSameFile.log(joined)
+            val unique = joined.map { it.shown }
             shown -= ordered.size - unique.size
+            alsoOn = joined.mapNotNull { card ->
+                val names = card.others.map { it.stream.addonName }.filter { it != card.shown.stream.addonName }.distinct()
+                if (names.isEmpty()) null else card.shown.stream to names
+            }.toMap()
+            // "Best match" is the card that's shown for that file.
+            best = best?.let { pick ->
+                joined.firstOrNull { card -> card.shown.stream == pick.stream || card.others.any { it.stream == pick.stream } }
+                    ?.let { SmartPick(it.shown.stream, it.shown.info, reasons(it.shown.info, device, target)) } ?: pick
+            }
             if (!allState.isAnyLoading) logSort(unique, target, device, runtime, ordered.size - unique.size)
             notes = unique.associate { it.stream to notes(it, target, device, runtime) }
             unique.map { it.stream }
@@ -537,22 +553,8 @@ internal object SmartStreamRanking {
             totalCount = total,
             emptyBecauseOfFilters = total > 0 && shown == 0,
             notes = notes,
+            alsoOn = alsoOn,
         )
-    }
-
-    private val notLetters = Regex("[^a-z0-9]+")
-
-    /**
-     * Fork (11 Dec): the same file is often listed several times, once per debrid account (Spider-Man:
-     * the same 25.8 GB file 10 times). Keeps the best-placed copy of each file (same file name and size).
-     */
-    private fun withoutDuplicates(ordered: List<SmartRankedStream>): List<SmartRankedStream> {
-        val seen = HashSet<String>()
-        return ordered.filter { ranked ->
-            val name = forkFileName(ranked.stream)?.lowercase()?.replace(notLetters, "")?.takeIf { it.length >= 12 }
-            val size = ranked.info.sizeBytes?.let { (it + 50_000_000L) / 100_000_000L }
-            if (name == null || size == null) true else seen.add("$name|$size")
-        }
     }
 
     private var lastSortLog: String? = null

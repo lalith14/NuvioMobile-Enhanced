@@ -1,5 +1,9 @@
 package com.nuvio.app.features.player
 
+import com.nuvio.app.core.logging.InAppLogger
+import com.nuvio.app.core.network.NetworkCondition
+import com.nuvio.app.core.network.NetworkStatusRepository
+import com.nuvio.app.features.streams.ForkSameFile
 import com.nuvio.app.features.streams.SmartStreamRanking
 import com.nuvio.app.features.streams.SmartStreamSettingsRepository
 import com.nuvio.app.features.streams.currentSmartDeviceProfile
@@ -109,14 +113,37 @@ internal fun PlayerScreenRuntime.tryNextUsenetReleaseAfterError(message: String?
 }
 
 /**
+ * Fork (22 Dec): the chosen link didn't start: plays the very same file through the link of another
+ * addon (or account) first. Also for a file you picked yourself: it's still the file you picked.
+ */
+private fun PlayerScreenRuntime.tryForkSameFileElsewhere(message: String?): Boolean {
+    if (message == null || initialLoadCompleted) return false
+    if (NetworkStatusRepository.uiState.value.condition == NetworkCondition.NoInternet) return false
+    val failedUrl = activeSourceUrl.takeIf { it.isNotBlank() } ?: return false
+    val videoId = activeVideoId ?: return false
+    forkSameFileTried += failedUrl
+    val next = ForkSameFile.otherLinks(failedUrl, activeProviderAddonId).firstOrNull { it.playableDirectUrl !in forkSameFileTried } ?: return false
+    val url = next.playableDirectUrl ?: return false
+    InAppLogger.info("Player/Rescue", "the link from ${activeProviderName} didn't start ($message): same file through ${next.addonName}")
+    errorMessage = null
+    playReplacementSource(next, url, videoId)
+    return true
+}
+
+/**
  * When the auto-selected source fails before playback starts, quietly plays the next source that
  * auto source selection would pick, up to the configured number of further sources. It never
  * applies to a source the user picked, and it excludes the engine switch on error.
  *
  * Returns `true` when a fallback was started and the error must not be shown yet.
  */
-internal fun PlayerScreenRuntime.tryFallbackToNextSourceAfterError(message: String?): Boolean {
+internal fun PlayerScreenRuntime.tryFallbackToNextSourceAfterError(
+    message: String?,
+    /** Fork (22 Dec): try the same file's other link first (not when it's only slow to start). */
+    sameFileFirst: Boolean = true,
+): Boolean {
     if (sourceFallbackJob?.isActive == true) return true
+    if (sameFileFirst && tryForkSameFileElsewhere(message)) return true
     // Fork (22 Dec): remembered, so the sorting puts it lower next time.
     if (message != null) rememberForkFailedSource(message)
     val settings = playerSettingsUiState

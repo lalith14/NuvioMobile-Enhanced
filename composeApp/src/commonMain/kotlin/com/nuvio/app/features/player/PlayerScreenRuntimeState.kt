@@ -315,6 +315,8 @@ internal class PlayerScreenRuntime(
     var autoSelectedSourceUrl: String? = args.sourceUrl.takeIf { args.sourceAutoSelected && it.isNotBlank() }
     var sourceFallbackAttempts = 0
     val sourceFallbackTriedKeys = mutableSetOf<String>()
+    /** Fork (22 Dec): links that didn't start, so the same file's links are each tried once. */
+    val forkSameFileTried = mutableSetOf<String>()
     var sourceFallbackJob: Job? = null
     /** Automatic Usenet fallback of the release playing now, from the stream screen or a source switch. */
     var usenetFallbackSession: UsenetFallbackSession? = null

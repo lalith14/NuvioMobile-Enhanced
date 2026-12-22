@@ -1050,6 +1050,7 @@ internal fun LazyListScope.smartSortedStreamSection(
     streams: List<StreamItem>,
     bestStream: StreamItem?,
     notes: Map<StreamItem, List<SmartNote>>,
+    alsoOn: Map<StreamItem, List<String>>,
     onWifi: Boolean,
     debridEnabled: Boolean,
     appendInstantServiceToDefaultName: Boolean,
@@ -1082,7 +1083,11 @@ internal fun LazyListScope.smartSortedStreamSection(
             badgePlacement = badgePlacement,
             isCurrent = stream == bestStream,
             currentLabel = if (stream == bestStream) stringResource(Res.string.smart_streams_best_match) else null,
-            note = notes[stream]?.takeIf { it.isNotEmpty() }?.let { forkNoteText(it, onWifi) },
+            note = listOfNotNull(
+                notes[stream]?.takeIf { it.isNotEmpty() }?.let { forkNoteText(it, onWifi) },
+                // Fork (22 Dec): the same file from another addon, joined into this card.
+                alsoOn[stream]?.let { names -> "Also on ${names.take(2).joinToString(", ")}" },
+            ).joinToString(" · ").ifEmpty { null },
             onClick = {
                 if (isSelectable) {
                     onStreamSelected(stream, resumePositionMs, resumeProgressFraction)

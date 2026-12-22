@@ -142,6 +142,7 @@ internal object ForkConnectionSpeed {
 }
 
 private val forkFileLine = Regex("[^\\n]*\\.(mkv|mp4|avi|m2ts|webm)(?![a-z0-9])", RegexOption.IGNORE_CASE)
+private val forkFileEnding = Regex("\\.(mkv|mp4|avi|m2ts|webm)$")
 private val forkNotLetters = Regex("[^a-z0-9]+")
 
 /** Fork: the file name a stream plays (from the addon's text), or null when it doesn't say. */
@@ -152,7 +153,9 @@ internal fun forkFileName(stream: StreamItem): String? =
 
 /** Fork: the same file whatever addon or account lists it: file name + size to 0.1 GB. */
 internal fun forkFileKey(stream: StreamItem): String? {
-    val name = forkFileName(stream)?.lowercase()?.replace(forkNotLetters, "")?.takeIf { it.length >= 12 } ?: return null
-    val size = SmartStreamQuality.cached(stream).sizeBytes?.let { (it + 50_000_000L) / 100_000_000L }
+    // Fork (22 Dec): without the ending: Comet often leaves it out.
+    val name = (forkFileName(stream) ?: stream.behaviorHints.filename)?.trim()?.lowercase()
+        ?.replace(forkFileEnding, "")?.replace(forkNotLetters, "")?.takeIf { it.length >= 12 } ?: return null
+    val size = SmartStreamQuality.cached(stream).sizeBytes?.let { (it * 10 + SmartGigabyte / 2) / SmartGigabyte }
     return "${name.take(160)}|${min(size ?: 0L, 9_999L)}"
 }

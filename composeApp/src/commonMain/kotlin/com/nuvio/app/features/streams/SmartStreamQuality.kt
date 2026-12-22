@@ -71,13 +71,19 @@ internal data class SmartStreamInfo(
     ).joinToString(" · ")
 }
 
+/**
+ * Fork (22 Dec): the addons (and this app's own size badge) count a GB as 1024 x 1024 x 1024. Reading
+ * their "25.8 GB" as 25.8 billion made the same file two different sizes: 25.8 and 27.7 GB.
+ */
+internal const val SmartGigabyte = 1_073_741_824L
+
 internal fun formatSmartSize(bytes: Long): String {
-    val gb = bytes / 1_000_000_000.0
+    val gb = bytes / SmartGigabyte.toDouble()
     return if (gb >= 1.0) {
         val tenths = (gb * 10).toLong()
         "${tenths / 10}.${tenths % 10} GB"
     } else {
-        "${(bytes / 1_000_000.0).toLong()} MB"
+        "${(bytes / 1_048_576.0).toLong()} MB"
     }
 }
 
@@ -122,6 +128,10 @@ internal object SmartStreamQuality {
     private val fakeHdrWords = Regex("${B}(sdr to hdr|sdr2hdr|fake hdr|converted hdr|hdr converted|hdr conversion)$E")
     private val hlgWord = Regex("${B}hlg$E")
     private val sdrWord = Regex("${B}sdr$E")
+    // Fork (22 Dec): camera copies named just "TS" or "TC" (not a file that ends in ".ts"), and 3D named
+    // just "SBS" or "H-OU" (not the Korean channel SBS, whose files say WEB-DL or HDTV).
+    private val shortCam = Regex("[ ._\\-\\[(](ts|tc|hd-ts|hd-tc|predvd|pre-dvd)(?=[ ._\\-\\])]+[a-z0-9])")
+    private val sideBySide = Regex("${B}(sbs|fsbs|full sbs|h ou|hou|full ou)$E")
     private val threeD = Regex("${B}(3d|hsbs|half sbs|h sbs|half ou)$E")
     private val sampleWord = Regex("${B}(sample|trailer)$E")
     private val smallEncoders = Regex("${B}(yts|yify|yts mx|yts lt|yts am)$E")
@@ -178,9 +188,10 @@ internal object SmartStreamQuality {
             ),
         )
         val text = raw.replace(separators, " ").replace('\n', ' ')
-        val details = ForkTitleWords.afterTitle(raw).replace(separators, " ").replace('\n', ' ')
+        val after = ForkTitleWords.afterTitle(raw)
+        val details = after.replace(separators, " ").replace('\n', ' ')
         val parsed = stream.clientResolve?.stream?.raw?.parsed
-        val junk = junkReason(text, details)
+        val junk = junkReason(text, details, after)
 
         return SmartStreamInfo(
             resolution = readResolution(text, parsed?.resolution),
@@ -205,11 +216,15 @@ internal object SmartStreamQuality {
      * dubs, AI upscales, RIFE frame interpolation), HDR made from an SDR film ("HLG HDR SDR": too bright
      * and yellowish), 3D, samples and trailers.
      */
-    private fun junkReason(text: String, details: String): String? = when {
+    private fun junkReason(text: String, details: String, after: String): String? = when {
         lowQuality.containsMatchIn(details) && !webdl.containsMatchIn(text) && !bluray.containsMatchIn(text) -> "camera copy"
+        after.lineSequence().any(shortCam::containsMatchIn) && !webdl.containsMatchIn(text) &&
+            !bluray.containsMatchIn(text) && !hdtv.containsMatchIn(text) -> "camera copy"
         aiProcessed.containsMatchIn(text) || aiWord.containsMatchIn(details) -> "AI-processed"
         fakeHdrWords.containsMatchIn(text) || (hlgWord.containsMatchIn(text) && sdrWord.containsMatchIn(text)) -> "HDR made from SDR"
         threeD.containsMatchIn(details) -> "3D"
+        sideBySide.containsMatchIn(details) && !webdl.containsMatchIn(text) &&
+            !webrip.containsMatchIn(text) && !hdtv.containsMatchIn(text) -> "3D"
         sampleWord.containsMatchIn(details) -> "sample or trailer"
         else -> null
     }
@@ -287,9 +302,9 @@ internal object SmartStreamQuality {
         val match = sizePattern.find(raw) ?: return null
         val number = match.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return null
         val multiplier = when (match.groupValues[2]) {
-            "tb" -> 1_000_000_000_000.0
-            "gb", "gib" -> 1_000_000_000.0
-            else -> 1_000_000.0
+            "tb" -> SmartGigabyte * 1024.0
+            "gb", "gib" -> SmartGigabyte.toDouble()
+            else -> SmartGigabyte / 1024.0
         }
         return (number * multiplier).toLong().takeIf { it > 0 }
     }

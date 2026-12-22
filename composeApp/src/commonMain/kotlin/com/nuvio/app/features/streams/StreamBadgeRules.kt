@@ -321,8 +321,17 @@ object StreamBadgeMatcher {
             parsed?.group,
             stream.sourceName,
             stream.addonName,
+            forkBadgeWords(stream),
         )
     }
+}
+
+private val forkHdr10Plus = Regex("(?i)(?<![a-z0-9])hdr10(p|\\+| plus)(?![a-z0-9])")
+
+/** Fork (22 Dec): Comet's files often say "HDR10P", which badge packs don't know: their usual words for it. */
+private fun forkBadgeWords(stream: StreamItem): String? {
+    val texts = listOf(stream.behaviorHints.filename, stream.title, stream.description)
+    return if (texts.any { it != null && forkHdr10Plus.containsMatchIn(it) }) "HDR10+ HDR10Plus HDR" else null
 }
 
 private const val MATCH_KEY_SEPARATOR = "\u0001"

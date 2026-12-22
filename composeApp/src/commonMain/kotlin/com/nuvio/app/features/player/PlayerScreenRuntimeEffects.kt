@@ -174,6 +174,7 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
         if (!initialLoadCompleted && !openingPrepStarted && errorMessage == null) {
             tryFallbackToNextSourceAfterError(
                 getString(Res.string.player_error_source_startup_timeout, startupTimeoutSeconds),
+                sameFileFirst = false,
             )
         }
     }
