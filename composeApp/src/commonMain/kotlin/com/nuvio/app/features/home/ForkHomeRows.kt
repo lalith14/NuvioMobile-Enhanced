@@ -71,18 +71,23 @@ internal fun ForkHomeRefreshEffect(progress: List<WatchProgressEntry>, watched: 
     if (!ForkHome.enabled) return
     val seeds = remember(progress, watched) { ForkHome.seedsFrom(progress, watched) }
     val series = remember(progress, watched) { ForkHome.seriesFrom(progress, watched) }
-    androidx.compose.runtime.SideEffect { ForkHome.seriesProgress = series }
+    val films = remember(progress, watched) { ForkHome.filmsFrom(progress, watched) }
+    androidx.compose.runtime.SideEffect {
+        ForkHome.useActiveProfile() // Fork (22 Dec): each profile has its own Home
+        ForkHome.seriesProgress = series
+        ForkHome.watchedFilms = films
+    }
     val latestSeeds by rememberUpdatedState(seeds)
     LaunchedEffect(Unit) { ForkHome.applyPosterDefaultsOnce() }
     // Fork: BetterPosters (btttr.cc) was tried and removed (soft 500 px pictures). If it was picked,
     // switch the app's custom poster link back off, once.
     LaunchedEffect(Unit) { ForkHome.clearBetterPostersOnce() }
     // Also checks again when the furthest watched episode of a show changes (New episodes).
-    LaunchedEffect(seeds.take(3).map { it.id }, series.take(5).map { "${it.id}:${it.season}x${it.episode}" }) {
+    LaunchedEffect(seeds.take(3).map { it.id }, series.take(5).map { "${it.id}:${it.season}x${it.episode}" }, films.firstOrNull()?.id) {
         // History loads in steps at launch; wait for it to settle.
         delay(1500)
-        // Then check every few minutes. It only downloads when the saved Home is older than your
-        // refresh choice (Settings > Enhanced), or your recent titles changed.
+        // Then check every few minutes. It only downloads on a new day, when what you've watched changed
+        // (New episodes, Next in the series), or to try rows again that failed.
         while (true) {
             ForkHome.ensureFresh(latestSeeds)
             delay(5 * 60 * 1000L)

@@ -146,7 +146,7 @@ private fun ForkServiceQuery.genreAvailable(genre: ForkFilterGenre): Boolean = w
 internal fun ForkServiceQuery.cleared(): ForkServiceQuery = copy(
     genre = null, genres = emptyList(), language = null, minRating = null, maxRating = null,
     minVotes = null, yearFrom = null, yearTo = null, includeUpcoming = false, anyLanguage = false,
-    countries = emptyList(), themes = emptyList(), hideWatched = false,
+    countries = emptyList(), themes = emptyList(), hideWatched = false, length = null,
 )
 
 internal fun fmtThousands(n: Int): String {
@@ -321,10 +321,20 @@ private fun FilterPanel(query: ForkServiceQuery, onChanged: (ForkServiceQuery) -
             index = when (q.type) { "movie" -> 1; "series" -> 2; else -> 0 },
             onChanged = { i ->
                 val next = q.copy(type = listOf("all", "movie", "series")[i])
-                // Drop genres the new catalogue can't filter by.
-                onChanged(next.copy(genres = next.genres.filter { key -> ForkFilterGenres.firstOrNull { it.key == key }?.let { next.genreAvailable(it) } == true }))
+                // Drop genres (and a length) the new catalogue can't filter by.
+                val length = next.length?.takeIf { key -> next.type == "all" || ForkLengths.firstOrNull { it.key == key }?.series == (next.type == "series") }
+                onChanged(next.copy(length = length, genres = next.genres.filter { key -> ForkFilterGenres.firstOrNull { it.key == key }?.let { next.genreAvailable(it) } == true }))
             },
         )
+
+        FilterLabel("How long have you got?")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            VyseChip(label = "Any length", selected = q.length == null) { onChanged(q.copy(length = null)) }
+            ForkLengths.filter { q.type == "all" || it.series == (q.type == "series") }.forEach { span ->
+                val on = q.length == span.key
+                VyseChip(label = span.label, selected = on) { onChanged(q.copy(length = if (on) null else span.key)) }
+            }
+        }
 
         FilterLabel("Genres")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -442,7 +452,7 @@ private fun FilterPanel(query: ForkServiceQuery, onChanged: (ForkServiceQuery) -
 
         FilterLabel("Themes")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            ForkDiscoverThemes.filter { !it.studio }.forEach { t ->
+            ForkDiscoverThemes.forEach { t ->
                 val on = t.key in q.themes
                 VyseChip(label = t.label, selected = on) { onChanged(q.copy(themes = if (on) q.themes - t.key else q.themes + t.key)) }
             }
@@ -820,5 +830,6 @@ internal fun ForkServiceQuery.describe(): String = listOfNotNull(
     countries.takeIf { it.isNotEmpty() }?.let { "from ${it.joinToString("|")}" },
     themes.takeIf { it.isNotEmpty() }?.let { "themes ${it.joinToString("|")}" },
     "hide watched".takeIf { hideWatched },
+    length?.let { "length $it" },
     if (streamingOn.isEmpty() && !originals) "all of TMDB" else "on ${streamingOn.joinToString("|")} ($region)",
 ).joinToString(", ")

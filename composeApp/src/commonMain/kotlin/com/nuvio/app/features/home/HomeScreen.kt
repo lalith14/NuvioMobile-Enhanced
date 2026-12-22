@@ -221,7 +221,12 @@ fun HomeScreen(
             NetworkCondition.Online -> {
                 if (observedOfflineState) {
                     observedOfflineState = false
-                    HomeRepository.refresh(AddonRepository.uiState.value.addons.enabledAddons(), force = true)
+                    // Fork (22 Dec): with For You on, the addon rows aren't shown: refresh For You's own rows.
+                    if (ForkHome.enabled) {
+                        ForkHome.onBackOnline()
+                    } else {
+                        HomeRepository.refresh(AddonRepository.uiState.value.addons.enabledAddons(), force = true)
+                    }
                 }
             }
 

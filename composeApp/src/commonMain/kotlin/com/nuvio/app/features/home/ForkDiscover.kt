@@ -74,14 +74,22 @@ import kotlinx.serialization.json.Json
  * Fork: the Search tab's Discover, a port of VyseTV's Discover page
  * (lib/screens/discover/discover_page.dart, by the VyseTV developers (vysetv.cc), GPL-3.0), in Nuvio's greys: all of
  * TMDB in an endless poster grid, Vyse's sort bar and Filters, removable pills for what's set, and
- * results that change as you pick (the grid dims, a thin line runs, new posters fade up). A
- * "TMDB / Your addons" switch keeps Nuvio's own addon Discover one tap away.
+ * results that change as you pick (the grid dims, a thin line runs, new posters fade up).
  */
 
 // ------------------------------------------------------------------------ lists
 
-/** A Discover theme (a TMDB keyword) or studio (a company), found on TMDB by [search]. */
-internal data class ForkDiscoverTheme(val key: String, val label: String, val search: String, val studio: Boolean = false)
+/** A Discover theme (a TMDB keyword), found on TMDB by [search]. */
+internal data class ForkDiscoverTheme(val key: String, val label: String, val search: String)
+
+/** Fork (22 Dec): "How long have you got?": films by length, or series with short episodes. */
+internal data class ForkLength(val key: String, val label: String, val fromMinutes: Int, val toMinutes: Int, val series: Boolean = false)
+
+internal val ForkLengths = listOf(
+    ForkLength("film90", "Film under 1h 30", 45, 90),
+    ForkLength("film120", "Film under 2h", 45, 120),
+    ForkLength("episode", "Short episode (under 35 min)", 10, 35, series = true),
+)
 
 internal val ForkDiscoverThemes = listOf(
     ForkDiscoverTheme("true_story", "Based on a true story", "based on true story"),
@@ -99,23 +107,6 @@ internal val ForkDiscoverThemes = listOf(
     ForkDiscoverTheme("coming_of_age", "Coming of age", "coming of age"),
     ForkDiscoverTheme("sports", "Sports", "sports"),
     ForkDiscoverTheme("gangster", "Gangster", "gangster"),
-    ForkDiscoverTheme("marvel", "Marvel Studios", "Marvel Studios", studio = true),
-    ForkDiscoverTheme("dc", "DC", "DC Studios", studio = true),
-    ForkDiscoverTheme("pixar", "Pixar", "Pixar", studio = true),
-    ForkDiscoverTheme("disney", "Walt Disney Pictures", "Walt Disney Pictures", studio = true),
-    ForkDiscoverTheme("ghibli", "Studio Ghibli", "Studio Ghibli", studio = true),
-    ForkDiscoverTheme("a24", "A24", "A24", studio = true),
-    ForkDiscoverTheme("blumhouse", "Blumhouse", "Blumhouse Productions", studio = true),
-    ForkDiscoverTheme("lucasfilm", "Lucasfilm", "Lucasfilm Ltd.", studio = true),
-    ForkDiscoverTheme("warner", "Warner Bros.", "Warner Bros. Pictures", studio = true),
-    ForkDiscoverTheme("universal", "Universal", "Universal Pictures", studio = true),
-    ForkDiscoverTheme("legendary", "Legendary", "Legendary Pictures", studio = true),
-    ForkDiscoverTheme("hbo", "HBO", "HBO", studio = true),
-    ForkDiscoverTheme("sun_pictures", "Sun Pictures", "Sun Pictures", studio = true),
-    ForkDiscoverTheme("lyca", "Lyca Productions", "Lyca Productions", studio = true),
-    ForkDiscoverTheme("hombale", "Hombale Films", "Hombale Films", studio = true),
-    ForkDiscoverTheme("red_chillies", "Red Chillies", "Red Chillies Entertainment", studio = true),
-    ForkDiscoverTheme("yrf", "Yash Raj Films", "Yash Raj Films", studio = true),
 )
 
 internal val ForkCountries = listOf(
@@ -123,7 +114,7 @@ internal val ForkCountries = listOf(
     "ES" to "Spain", "FR" to "France", "CA" to "Canada", "AU" to "Australia",
 )
 
-/** TMDB ids for the themes and studios, looked up by name once and saved. */
+/** TMDB ids for the themes, looked up by name once and saved. */
 internal object ForkDiscoverThemeIds {
     private const val Key = "fork_discover_theme_ids_v1"
     private val ids: MutableMap<String, Int> = runCatching {
@@ -455,6 +446,7 @@ private fun ActiveFilterPills(query: ForkServiceQuery, onChanged: (ForkServiceQu
         if (q.anyLanguage) add("Any language" to q.copy(anyLanguage = false))
         q.countries.forEach { c -> add((ForkCountries.firstOrNull { it.first == c }?.second ?: c) to q.copy(countries = q.countries - c)) }
         q.themes.forEach { t -> add((ForkDiscoverThemes.firstOrNull { it.key == t }?.label ?: t) to q.copy(themes = q.themes - t)) }
+        q.length?.let { key -> add((ForkLengths.firstOrNull { it.key == key }?.label ?: key) to q.copy(length = null)) }
         if (q.hideWatched) add("Hide watched" to q.copy(hideWatched = false))
     }
     Box(modifier = Modifier.fillMaxWidth().animateContentSize(tween(260, easing = EaseOutCubic))) {

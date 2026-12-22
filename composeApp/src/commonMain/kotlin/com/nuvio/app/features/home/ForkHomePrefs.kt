@@ -35,19 +35,34 @@ internal object ForkHomePrefsStore {
     private const val Key = "fork_home_prefs_v1"
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
 
+    // Fork (22 Dec): one set per profile (profile 1 keeps the name from before).
+    private var profile: Int = runCatching { com.nuvio.app.features.profiles.ProfileRepository.activeProfileId }.getOrDefault(1)
+
+    private fun key(of: Int): String = if (of <= 1) Key else "${Key}_p$of"
+
     var prefs: ForkHomePrefs by mutableStateOf(load())
         private set
+
+    fun useProfile(next: Int) {
+        if (next == profile) return
+        profile = next
+        prefs = load()
+    }
 
     fun update(transform: (ForkHomePrefs) -> ForkHomePrefs) {
         val next = transform(prefs)
         if (next == prefs) return
         prefs = next
-        runCatching { SmoothnessPlatform.saveString(Key, json.encodeToString(ForkHomePrefs.serializer(), next)) }
+        runCatching { SmoothnessPlatform.saveString(key(profile), json.encodeToString(ForkHomePrefs.serializer(), next)) }
     }
 
+    private fun read(of: Int): ForkHomePrefs? =
+        SmoothnessPlatform.loadString(key(of))?.let { runCatching { json.decodeFromString<ForkHomePrefs>(it) }.getOrNull() }
+
+    /** A profile without its own choices starts with the first profile's rows and services, not its taste. */
     private fun load(): ForkHomePrefs =
-        SmoothnessPlatform.loadString(Key)
-            ?.let { runCatching { json.decodeFromString<ForkHomePrefs>(it) }.getOrNull() }
+        read(profile)
+            ?: (if (profile > 1) read(1)?.copy(blocked = emptyMap(), seedsOff = emptySet()) else null)
             ?: ForkHomePrefs()
 }
 
@@ -58,6 +73,7 @@ internal data class ForkHomeSlot(val key: String, val label: String)
 /** Every kind of Home row, in the default order. Language rows count as one ("languages"). */
 internal val ForkHomeSlots = listOf(
     ForkHomeSlot("new_episodes", "New episodes"),
+    ForkHomeSlot("next_film", "Next in the series"),
     ForkHomeSlot("top10", "Top 10 movies today"),
     ForkHomeSlot("top10_series", "Top 10 series today"),
     ForkHomeSlot("because_1", "Because you watched (latest)"),

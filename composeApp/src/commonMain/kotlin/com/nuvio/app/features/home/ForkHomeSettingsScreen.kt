@@ -35,6 +35,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.ui.Chip
 import com.nuvio.app.core.ui.smooth.SmoothnessMode
 import com.nuvio.app.features.settings.SettingsChipRow
@@ -344,18 +345,6 @@ internal fun ForkHomeSettingsScreen(onBack: () -> Unit, page: Int = ForkSettings
                             },
                         )
                         SettingsGroupDivider(isTablet = isTablet)
-                        SettingsSwitchRow(
-                            title = "Seek-bar previews on mobile data",
-                            description = "On Wi-Fi the seek-bar pictures are made in the background (one every " +
-                                "30 seconds, every 10 seconds near where you watch or drag). On: mobile data too.",
-                            checked = SmoothnessMode.seekPreviewsOnMobile,
-                            isTablet = isTablet,
-                            onCheckedChange = { on ->
-                                SmoothnessMode.updateSeekPreviewsOnMobile(on)
-                                ForkHome.log("setting changed: seek-bar previews on mobile data ${if (on) "ON" else "off"}")
-                            },
-                        )
-                        SettingsGroupDivider(isTablet = isTablet)
                         SettingsNavigationRow(
                             title = "Prepare before playing: ${SmoothnessMode.prepareBeforePlaying.label}",
                             description = SmoothnessMode.prepareBeforePlaying.description +
@@ -366,6 +355,37 @@ internal fun ForkHomeSettingsScreen(onBack: () -> Unit, page: Int = ForkSettings
                                 val next = modes[(SmoothnessMode.prepareBeforePlaying.ordinal + 1) % modes.size]
                                 SmoothnessMode.updatePrepareBeforePlaying(next)
                                 ForkHome.log("setting changed: prepare before playing ${next.label}")
+                            },
+                        )
+                    }
+                }
+            }
+
+            // ---------------------------------------------------------------- seek bar (all of it, 22 Dec)
+            item {
+                val playerSettings by com.nuvio.app.features.player.PlayerSettingsRepository.uiState.collectAsStateWithLifecycle()
+                SettingsSection(title = "SEEK BAR", isTablet = isTablet) {
+                    SettingsGroup(isTablet = isTablet) {
+                        SettingsSwitchRow(
+                            title = "Seek-bar pictures",
+                            description = "Pictures of the film above the seek bar while you drag.",
+                            checked = playerSettings.seekPreviewEnabled,
+                            isTablet = isTablet,
+                            onCheckedChange = { on ->
+                                com.nuvio.app.features.player.PlayerSettingsRepository.setSeekPreviewEnabled(on)
+                                ForkHome.log("setting changed: seek-bar pictures ${if (on) "ON" else "off"}")
+                            },
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsSwitchRow(
+                            title = "Seek-bar previews on mobile data",
+                            description = "On Wi-Fi the seek-bar pictures are made in the background (one every " +
+                                "30 seconds, every 10 seconds near where you watch or drag). On: mobile data too.",
+                            checked = SmoothnessMode.seekPreviewsOnMobile,
+                            isTablet = isTablet,
+                            onCheckedChange = { on ->
+                                SmoothnessMode.updateSeekPreviewsOnMobile(on)
+                                ForkHome.log("setting changed: seek-bar previews on mobile data ${if (on) "ON" else "off"}")
                             },
                         )
                         SettingsGroupDivider(isTablet = isTablet)
