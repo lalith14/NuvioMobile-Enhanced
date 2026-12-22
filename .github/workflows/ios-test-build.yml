@@ -43,7 +43,8 @@ permissions:
 
 concurrency:
   group: ios-test-build-${{ github.ref }}
-  cancel-in-progress: true
+  # A second build waits for the running one (it used to cancel it, even a 2-hour build).
+  cancel-in-progress: false
 
 jobs:
   build:

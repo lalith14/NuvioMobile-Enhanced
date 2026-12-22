@@ -187,7 +187,13 @@ jobs:
             final="out/Nuvio-IMDb-${version}-${build}-test.ipa"
             mv "out/Nuvio-IMDb-${version}-${build}.ipa" "${final}"
             echo "file=${final}" >> "${GITHUB_OUTPUT}"
-            echo "tag=imdb-test-${version}-${build}-${SHA:0:7}" >> "${GITHUB_OUTPUT}"
+            tag="imdb-test-${version}-${build}-${SHA:0:7}"
+            # A second TEST build of the same commit (Debug, then Release) gets its own release;
+            # before, publishing it failed because the name was taken.
+            if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+              tag="${tag}-${RUN_ID}"
+            fi
+            echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
           else
             echo "tag=imdb-${version}-${build}" >> "${GITHUB_OUTPUT}"
           fi
@@ -200,10 +206,12 @@ jobs:
           TAG: ${{ steps.ipa.outputs.tag }}
           SHA: ${{ steps.run.outputs.sha }}
           TEST_BUILD: ${{ steps.run.outputs.test_build }}
+          ARTIFACT: ${{ steps.run.outputs.artifact }}
         run: |
           # What changed since the last published build:
           # - "Release-note:" lines in this fork's own commits (plain-language notes for the user)
-          # - upstream releases merged by the auto-update
+          # - upstream releases merged ("Merge upstream X" or "Merge Luqman's X"); a merge commit's own
+          #   "Release-note:" lines count too (merged versions used to say "no visible changes")
           prev_json="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=10" --jq '[.[] | select(.prerelease | not)][0] // {}')"
           prev="$(jq -r '.body // ""' <<<"${prev_json}" | grep -oE 'built-from: [0-9a-f]{40}' | head -n 1 | cut -d' ' -f2 || true)"
           if [[ -z "${prev}" ]]; then
@@ -215,11 +223,11 @@ jobs:
             range="HEAD~30..HEAD"
           fi
           echo "Collecting notes from ${range}"
-          git -C src log --first-parent --no-merges \
+          git -C src log --first-parent \
             --format='%(trailers:key=Release-note,valueonly,separator=%x0A)' "${range}" \
             | sed '/^[[:space:]]*$/d' > fork-notes.txt || true
           git -C src log --first-parent --merges --format='%s' "${range}" \
-            | sed -n 's/^Merge upstream \([^ ]*\).*/\1/p' > upstream-merges.txt || true
+            | sed -nE "s/^Merge (upstream|Luqman's) ([^ ]*[0-9][^ ]*).*/\2/p" > upstream-merges.txt || true
           if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             export SAME_VERSION=1
           fi
@@ -245,9 +253,10 @@ jobs:
           parts = ["What's new in this build:", *[f"• {line}" for line in new]]
           test_build = os.environ.get("TEST_BUILD") == "true"
           if test_build:
-              parts = ["TEST BUILD: a quick build for checking a fix. It installs as a separate app "
+              fast = "Release" in os.environ.get("ARTIFACT", "")
+              parts = ["TEST BUILD: for checking changes. It installs as a separate app "
                        "called \"Nuvio TEST\", next to your normal Nuvio, which isn't touched. "
-                       "It runs a little slower than normal builds.", ""] + parts
+                       + ("It's as fast as a normal build." if fast else "It runs a little slower than normal builds."), ""] + parts
               parts += ["", "Install: in Feather, open \"Nuvio TEST\" in the source, sign it with your "
                             "certificate and install. It has its own settings, so sign in to your Nuvio "
                             "account in it to bring your addons over. Delete it whenever you like; "
