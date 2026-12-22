@@ -133,6 +133,8 @@ internal fun PlayerToolbar(
                     tint = if (partyActive) MaterialTheme.colorScheme.primary else Color.White,
                 )
             }
+            // Fork (22 Dec): sleep timer.
+            if (!isLocked) ForkSleepTimerButton()
             onCastClick?.let {
                 PlayerAction(
                     description = stringResource(Res.string.player_cast),

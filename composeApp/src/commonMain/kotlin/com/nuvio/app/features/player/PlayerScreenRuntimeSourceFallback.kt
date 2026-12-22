@@ -117,6 +117,8 @@ internal fun PlayerScreenRuntime.tryNextUsenetReleaseAfterError(message: String?
  */
 internal fun PlayerScreenRuntime.tryFallbackToNextSourceAfterError(message: String?): Boolean {
     if (sourceFallbackJob?.isActive == true) return true
+    // Fork (22 Dec): remembered, so the sorting puts it lower next time.
+    if (message != null) rememberForkFailedSource(message)
     val settings = playerSettingsUiState
     if (!settings.streamAutoPlayFallbackActive) return false
     if (!isIos && settings.autoSwitchPlaybackEngineOnError) return false

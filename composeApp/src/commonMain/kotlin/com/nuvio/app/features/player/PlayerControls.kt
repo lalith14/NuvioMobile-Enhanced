@@ -65,6 +65,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -344,6 +345,7 @@ internal fun PlayerControlsShell(
                         onDiscTitlesClick = onDiscTitlesClick,
                         onCustomizeToolbarClick = onCustomizeToolbarClick,
                         modifier = Modifier
+                            .meterRedraws("top bar")
                             .align(Alignment.TopEnd)
                             .windowInsetsPadding(playerToolbarTopInsets(metrics))
                             .padding(horizontal = playerControlsHorizontalPadding(metrics)),
@@ -1284,7 +1286,9 @@ internal fun PlayerSeekBar(
     val chapterMarks = remember(chapters, durationMs) { chapters.chapterMarkFractions(durationMs) }
     val seekDescription = stringResource(Res.string.player_seek_position)
     val seekState = remember(seekDurationMs) { SliderState(trackRange = 0f..seekDurationMs.toFloat()) }
-    seekState.value = displayedPositionMs.coerceIn(0L, seekDurationMs).toFloat()
+    // Fork (22 Dec): set after drawing up the controls, not while: setting it inside made them redraw twice.
+    val seekValue = displayedPositionMs.coerceIn(0L, seekDurationMs).toFloat()
+    SideEffect { if (seekState.value != seekValue) seekState.value = seekValue }
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val isDragged by interactionSource.collectIsDraggedAsState()

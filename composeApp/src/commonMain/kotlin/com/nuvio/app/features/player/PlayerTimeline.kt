@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -163,7 +164,9 @@ internal fun PlayerTimeline(
     )
 
     val sliderState = remember(rangeEnd) { SliderState(trackRange = 0f..rangeEnd) }
-    sliderState.value = displayedPositionMs.coerceIn(0L, durationMs).toFloat()
+    // Fork (22 Dec): set after drawing up the bar, not while: setting it inside made it redraw twice.
+    val sliderValue = displayedPositionMs.coerceIn(0L, durationMs).toFloat()
+    SideEffect { if (sliderState.value != sliderValue) sliderState.value = sliderValue }
 
     val filmstrip = rememberSeekPreviewFilmstripGesture(
         controller = seekPreview,

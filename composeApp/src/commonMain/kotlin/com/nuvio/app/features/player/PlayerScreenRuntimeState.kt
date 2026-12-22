@@ -190,6 +190,8 @@ internal class PlayerScreenRuntime(
     var rawVideoZoom: Float = 1f
     var layoutSize by mutableStateOf(IntSize.Zero)
     var playbackSnapshot by mutableStateOf(PlayerPlaybackSnapshot())
+    /** Fork (22 Dec): a lighter source to offer when this one keeps stopping to load. */
+    var forkRescueOffer by mutableStateOf<ForkRescueOffer?>(null)
     var playbackSnapshotKey by mutableStateOf<PlaybackKey?>(null)
     var playerController by mutableStateOf<PlayerEngineController?>(null)
     var playerControllerSourceUrl by mutableStateOf<String?>(null)

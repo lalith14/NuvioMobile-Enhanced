@@ -477,6 +477,11 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
                 p2pRebufferProgress = p2pRebufferProgress,
                 folded = fold != null,
             )
+            ForkRescueCard(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 64.dp, start = horizontalSafePadding, end = horizontalSafePadding),
+            )
             SubtitleSyncByEarCard(
                 visible = showSubtitleSyncByEar,
                 subtitleDelayMs = subtitleDelayMs,
@@ -539,6 +544,7 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
     modifier: Modifier,
 ) {
     MeterRebuilds("controls")
+    val runtimeForLabels = this
     val isInPip = rememberIsInPictureInPicture()
     val seekPreview = rememberSeekPreviewController(
         url = activePlaybackSourceUrl?.takeIf {
@@ -602,12 +608,18 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
     LaunchedEffect(seekPreview, seekPreviewPlayingHalfMinute) {
         seekPreview?.playingAt(playbackSnapshot.positionMs)
     }
-    LaunchedEffect(seekPreview, playbackSnapshot.isLoading) {
-        seekPreview?.playbackBuffering = playbackSnapshot.isLoading
+    // Fork (22 Dec): the player reports its position 4 times a second, and every report rebuilt all the
+    // controls, even hidden. They now get a steadier copy that changes once a second (or at once when
+    // you pause, it buffers, and so on); the seek bar and the jumps still use the exact position.
+    val steadySnapshot by remember(this) { derivedStateOf { playbackSnapshot.steadyForControls() } }
+    val snapshotLoading by remember(this) { derivedStateOf { playbackSnapshot.isLoading } }
+    val snapshotVideoHeight by remember(this) { derivedStateOf { playbackSnapshot.videoHeight } }
+    LaunchedEffect(seekPreview, snapshotLoading) {
+        seekPreview?.playbackBuffering = snapshotLoading
     }
     // Fork: light videos (1080p or smaller) start their seek-bar pictures sooner.
-    LaunchedEffect(seekPreview, playbackSnapshot.videoHeight) {
-        seekPreview?.playbackVideoHeight = playbackSnapshot.videoHeight
+    LaunchedEffect(seekPreview, snapshotVideoHeight) {
+        seekPreview?.playbackVideoHeight = snapshotVideoHeight
     }
     val userRatingTarget = currentUserRatingTarget()
     val canRate = rememberCanRate(userRatingTarget)
@@ -684,7 +696,8 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
         val controlsFadingOut = transition.targetState == EnterExitState.PostExit
         val shownBeforeExit = remember { booleanArrayOf(controlsVisible) }
         if (!controlsFadingOut) shownBeforeExit[0] = controlsVisible
-        val displayedPositionMs = scrubbingPositionMs ?: playbackSnapshot.positionMs
+        val displayedPositionMs = scrubbingPositionMs ?: steadySnapshot.positionMs
+        val qualityControlLabel by remember(runtimeForLabels) { derivedStateOf { runtimeForLabels.playerQualityControlLabel() } }
         // Fork: the video dims a little while you drag the bar (Netflix-style), so the preview stands out.
         val scrubDim by androidx.compose.animation.core.animateFloatAsState(
             targetValue = if (isScrubbingTimeline && seekPreview != null) 0.25f else 0f,
@@ -711,7 +724,7 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
             seasonNumber = activeSeasonNumber,
             episodeNumber = activeEpisodeNumber,
             episodeTitle = activeEpisodeTitle,
-            playbackSnapshot = playbackSnapshot,
+            playbackSnapshot = steadySnapshot,
             displayedPositionMs = displayedPositionMs,
             metrics = metrics,
             resizeMode = resizeMode,
@@ -773,10 +786,10 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
                 refreshTracks()
                 showAudioModal = true
             },
-            onCastClick = if (playbackSnapshot.castAvailable || playbackSnapshot.castDeviceName != null) {
+            onCastClick = if (steadySnapshot.castAvailable || steadySnapshot.castDeviceName != null) {
                 { playerController?.showCastDialog() }
             } else null,
-            isCasting = playbackSnapshot.castDeviceName != null,
+            isCasting = steadySnapshot.castDeviceName != null,
             onPictureInPictureClick = when {
                 pipAvailable -> {
                     {
@@ -839,7 +852,7 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
                     openChaptersPanel()
                 }
             } else null,
-            onDiscTitlesClick = if (!isLiveTvPlayback && playbackSnapshot.discTitles.size > 1) {
+            onDiscTitlesClick = if (!isLiveTvPlayback && steadySnapshot.discTitles.size > 1) {
                 {
                     openDiscTitlesPanel()
                 }
@@ -849,7 +862,7 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
                     showLiveChannelsPanel = true
                 }
             } else null,
-            qualityLabel = playerQualityControlLabel(),
+            qualityLabel = qualityControlLabel,
             onQualityClick = {
                 openQualityPanel()
             },
@@ -1056,7 +1069,9 @@ private fun BoxScope.RenderPlaybackOverlays(
             p2pInitialLoadingMessage ?: openingStatus?.headline ?: playerLoadingStatusMessage(
                 showStatus = true,
                 controllerReady = playerController != null,
-                snapshot = playbackSnapshot,
+                // Fork (22 Dec): only followed while the opening screen shows; it rebuilt the whole overlay
+                // 4 times a second for the rest of the film.
+                snapshot = if (openingOverlayVisible) playbackSnapshot else Snapshot.withoutReadObservation { playbackSnapshot },
             )
         } else null,
         openingDetails = if (playerSettingsUiState.showPlayerLoadingStatus && p2pInitialLoadingMessage == null) {
@@ -1152,6 +1167,13 @@ private fun BoxScope.RenderPlaybackOverlays(
             },
         )
     }
+}
+
+/** Fork (22 Dec): the position to the second and the buffer to 5 seconds: all the controls can show. */
+private fun PlayerPlaybackSnapshot.steadyForControls(): PlayerPlaybackSnapshot {
+    val buffered = if (durationMs > 0L && durationMs - bufferedPositionMs < 5_000L) durationMs else bufferedPositionMs / 5_000L * 5_000L
+    val position = positionMs / 1_000L * 1_000L
+    return copy(positionMs = position, bufferedPositionMs = maxOf(buffered, position), mediaInfoJson = "{}")
 }
 
 private fun PlayerScreenRuntime.openQualityPanel() {

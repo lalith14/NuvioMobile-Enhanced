@@ -490,6 +490,8 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
     BindPlayerUiVisibilityEffects()
     BindOpeningPrepEffects()
     BindEnergyLog()
+    BindForkPlaybackWatch()
+    BindForkSleepTimer()
     BindPlayerMetadataAndSkipEffects()
     BindPartyEffects()
     BindDiscordRpcEffects()
@@ -955,9 +957,11 @@ private fun PlayerScreenRuntime.BindPlayerMetadataAndSkipEffects() {
         playerSettingsUiState.nextEpisodeThresholdMinutesBeforeEnd,
         playerSettingsUiState.streamAutoPlayNextEpisodeEnabled,
         nextEpisodeCardDismissed,
+        ForkSleepTimer.choice,
     ) {
+        // Fork (22 Dec): sleep timer on "End of this one": the next episode doesn't come up by itself.
         val shouldShow = nextEpisodeInfo != null && !nextEpisodeCardDismissed && !playbackSnapshot.discExtraPlaying &&
-            isAtNextEpisodeThreshold()
+            !ForkSleepTimer.blocksNextEpisode && isAtNextEpisodeThreshold()
         if (nextEpisodeAutoPlayAutomatic &&
             (!shouldShow || !playerSettingsUiState.streamAutoPlayNextEpisodeEnabled)
         ) {
