@@ -39,6 +39,17 @@ jobs:
             echo "export JAVA_HOME='${java_home}'" >> "${BASH_ENV}"
             echo "export PATH='${java_home}/bin':\"\${PATH}\"" >> "${BASH_ENV}"
             "${java_home}/bin/java" -version
+      # The project has Android parts, and Gradle asks where the Android tools are even for an iPhone build
+      # (GitHub's Mac has them). What else it needs, it fetches itself once the licences are accepted.
+      - run:
+          name: Set up the Android tools
+          command: |
+            brew install --cask android-commandlinetools
+            android_home="$(brew --prefix)/share/android-commandlinetools"
+            echo "export ANDROID_HOME='${android_home}'" >> "${BASH_ENV}"
+            (yes || true) | sdkmanager --sdk_root="${android_home}" --licenses > /dev/null
+            sdkmanager --sdk_root="${android_home}" "platforms;android-37.1" || echo "Left to Gradle."
+            ls "${android_home}"
       - run:
           name: Check the Mac
           command: |
