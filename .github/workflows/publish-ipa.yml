@@ -15,8 +15,29 @@ on:
     inputs:
       run_id:
         description: ID of a successful Release "Build Test IPA" run
-        required: true
+        required: false
         type: string
+      # Fork (24 Dec): or an IPA built on CircleCI (.circleci/config.yml).
+      ipa_url:
+        description: "Instead of a run: address of a Release IPA built on CircleCI"
+        required: false
+        type: string
+      ipa_sha256:
+        description: "CircleCI: the IPA's SHA-256 (last step of its log)"
+        required: false
+        type: string
+      commit:
+        description: "CircleCI: the full commit it was built from"
+        required: false
+        type: string
+      channel:
+        description: "CircleCI: test = Nuvio TEST app, main = the normal app"
+        required: false
+        type: choice
+        default: test
+        options:
+          - test
+          - main
 
 permissions:
   contents: write
@@ -36,17 +57,40 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
-      RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
+      RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id || github.run_id }}
+      IPA_URL: ${{ inputs.ipa_url }}
+      IPA_SHA256: ${{ inputs.ipa_sha256 }}
       HAS_PRIVATE_PROPERTIES: ${{ secrets.NUVIO_LOCAL_PROPERTIES_BASE64 != '' }}
       SOURCE_BRANCH: feather-source
     steps:
       - name: Find the build's IPA
         id: run
+        env:
+          IPA_COMMIT: ${{ inputs.commit }}
+          IPA_CHANNEL: ${{ inputs.channel }}
+          GIVEN_RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
         run: |
           if [[ "${HAS_PRIVATE_PROPERTIES}" == "true" ]]; then
             echo "::error::NUVIO_LOCAL_PROPERTIES_BASE64 is set, so the IPA contains private keys. Not publishing it publicly."
             exit 1
           fi
+          if [[ -n "${IPA_URL}" ]]; then
+            # Fork (24 Dec): built on CircleCI. Only from its own storage, with the checksum its log printed, and
+            # only for a commit that's on "enhanced".
+            [[ "${IPA_URL}" =~ ^https://([A-Za-z0-9-]+\.)*circle(ci|-artifacts)\.com/[^[:space:]]+\.ipa$ ]] || { echo "::error::Not a CircleCI IPA address."; exit 1; }
+            [[ "${IPA_SHA256}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::The IPA's SHA-256 is missing."; exit 1; }
+            [[ "${IPA_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::The full commit is missing."; exit 1; }
+            state="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${IPA_COMMIT}...enhanced" --jq .status)"
+            [[ "${state}" == "identical" || "${state}" == "ahead" ]] || { echo "::error::That commit isn't on enhanced."; exit 1; }
+            {
+              echo "skip=false"
+              echo "test_build=$([[ "${IPA_CHANNEL}" == "main" ]] && echo false || echo true)"
+              echo "artifact=circleci-Release"
+              echo "sha=${IPA_COMMIT}"
+            } >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          [[ -n "${GIVEN_RUN_ID}" ]] || { echo "::error::Give a run ID or an IPA address."; exit 1; }
           run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}")"
           if [[ "$(jq -r .conclusion <<<"${run_json}")" != "success" ]]; then
             echo "::error::Run ${RUN_ID} did not succeed."
@@ -97,7 +141,13 @@ jobs:
           TEST_BUILD: ${{ steps.run.outputs.test_build }}
           SHA: ${{ steps.run.outputs.sha }}
         run: |
-          gh run download "${RUN_ID}" --repo "${GITHUB_REPOSITORY}" -n "${ARTIFACT}" -D artifact
+          if [[ -n "${IPA_URL}" ]]; then
+            mkdir -p artifact
+            curl --fail --location --retry 5 --silent --show-error --output artifact/app.ipa "${IPA_URL}"
+            echo "${IPA_SHA256}  artifact/app.ipa" | sha256sum --check
+          else
+            gh run download "${RUN_ID}" --repo "${GITHUB_REPOSITORY}" -n "${ARTIFACT}" -D artifact
+          fi
           ipa="$(find artifact -name '*.ipa' -print -quit)"
           [[ -n "${ipa}" ]] || { echo "::error::No IPA in ${ARTIFACT}"; exit 1; }
           python3 - "${ipa}" > ipa-info.env <<'PY'
