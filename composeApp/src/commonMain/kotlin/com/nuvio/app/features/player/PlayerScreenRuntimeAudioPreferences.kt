@@ -1,5 +1,10 @@
 package com.nuvio.app.features.player
 
+import com.nuvio.app.core.logging.InAppLogger
+import com.nuvio.app.features.streams.ForkLanguageChoice
+import com.nuvio.app.features.streams.SmartLanguageReader
+import com.nuvio.app.features.streams.SmartStreamSettingsRepository
+
 internal val PlayerScreenRuntime.contentLanguage: String?
     get() {
         val metadata = listOfNotNull(metaUiState.meta, playerMeta).filter {
@@ -10,13 +15,33 @@ internal val PlayerScreenRuntime.contentLanguage: String?
             ?: metadata.firstNotNullOfOrNull { countryToLanguageCode(it.country) }
     }
 
+/**
+ * Fork (24 Dec): the title's original language when it's really known, as in the sorting. [contentLanguage] also
+ * guesses it from the country, and for India that is always Hindi: wrong for a Tamil film.
+ */
+private val PlayerScreenRuntime.knownOriginalLanguage: String?
+    get() = listOfNotNull(metaUiState.meta, playerMeta)
+        .filter { it.id == parentMetaId && it.type == parentMetaType }
+        .firstNotNullOfOrNull { SmartLanguageReader.codeOf(it.language) }
+        ?: SmartLanguageReader.codeOf(args.contentLanguage)?.takeIf { it != "hi" }
+
 internal val PlayerScreenRuntime.preferredAudioLanguageTargets: List<String>
-    get() = resolvePreferredAudioLanguageTargets(
-        preferredAudioLanguage = playerSettingsUiState.preferredAudioLanguage,
-        secondaryPreferredAudioLanguage = playerSettingsUiState.secondaryPreferredAudioLanguage,
-        deviceLanguages = DeviceLanguagePreferences.preferredLanguageCodes(),
-        contentOriginalLanguage = contentLanguage,
-    )
+    get() {
+        val choice = SmartStreamSettingsRepository.state.value
+        // Fork (24 Dec): with smart sorting on, the language choice of the sort menu decides the sound too.
+        val chosenInMenu = choice.smartSorting
+        val original = if (chosenInMenu) knownOriginalLanguage else contentLanguage
+        val mine = resolvePreferredAudioLanguageTargets(
+            preferredAudioLanguage = playerSettingsUiState.preferredAudioLanguage.let {
+                if (chosenInMenu) SmartLanguageReader.ownLanguageSetting(it) else it
+            },
+            secondaryPreferredAudioLanguage = playerSettingsUiState.secondaryPreferredAudioLanguage,
+            deviceLanguages = DeviceLanguagePreferences.preferredLanguageCodes(),
+            contentOriginalLanguage = original,
+        )
+        if (!chosenInMenu) return mine
+        return ForkLanguageChoice.audioOrder(ForkLanguageChoice.countsAsAnime(isAnimePlayback, original), original, mine, choice)
+    }
 
 internal data class AppliedAudioPreferences(
     val controller: PlayerEngineController,
@@ -33,12 +58,29 @@ internal fun PlayerScreenRuntime.applyPreferredAudioTrack(targets: List<String>)
         tracks = audioTracks.map { it.copy(isSelected = false) },
     )
     if (appliedAudioPreferences != preferences) {
+        if (appliedAudioPreferences?.languages != targets) logAudioOrder(targets)
         controller.applyAudioLanguagePreferences(targets)
         appliedAudioPreferences = preferences
         preferredAudioSelectionApplied = false
     } else {
         preferredAudioSelectionApplied = true
     }
+}
+
+/** Fork (24 Dec): which languages the player tries for the sound, and why. */
+private fun PlayerScreenRuntime.logAudioOrder(targets: List<String>) {
+    val choice = SmartStreamSettingsRepository.state.value
+    val original = knownOriginalLanguage
+    val anime = ForkLanguageChoice.countsAsAnime(isAnimePlayback, original)
+    InAppLogger.info(
+        "Player/Audio",
+        "sound: trying ${targets.joinToString(", ").ifEmpty { "the file's own choice" }} (" +
+            (if (choice.smartSorting) {
+                "${if (anime) "anime" else "film or series"} on ${ForkLanguageChoice.name(anime, choice.dubsFirst, choice.animeDub)}, "
+            } else {
+                ""
+            }) + "made in ${original ?: "unknown"}), ${audioTracks.size} sound tracks so far",
+    )
 }
 
 internal fun PlayerScreenRuntime.restorePersistedAudioPreference(preference: PersistedPlayerTrackPreference) {

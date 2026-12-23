@@ -39,3 +39,10 @@ jobs:
 
       - name: Compile
         run: ./gradlew :composeApp:compileAndroidMain -Pnuvio.android.distribution=full --stacktrace
+
+      # The sorting written down as situations, the language choice and the ribbon's taps.
+      - name: Sorting situations
+        run: >-
+          ./gradlew :composeApp:testAndroidHostTest -Pnuvio.android.distribution=full --stacktrace
+          --tests "*SmartSortingSituationsTest" --tests "*ForkLanguageChoiceTest" --tests "*SeekPreviewTapsTest"
+          --tests "*OriginalAudioPreferenceTest"

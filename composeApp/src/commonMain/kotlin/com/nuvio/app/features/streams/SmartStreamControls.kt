@@ -651,6 +651,10 @@ private fun SmartSortSheet(state: SmartStreamsState, onDismiss: () -> Unit) {
     SmartSheet(onDismiss = onDismiss) { close ->
         SheetTitle(stringResource(Res.string.smart_streams_sort_title))
         GroupCard {
+            // Fork (24 Dec): anime asks Original or English dub; everything else Original or My language.
+            LanguageChoiceRow(state.settings, anime = remember { SmartTitleLanguage.isAnime() }, title = "Language")
+        }
+        GroupCard {
             SmartSortMode.entries.forEachIndexed { index, mode ->
                 if (index > 0) GroupDivider()
                 val isSelected = mode == state.settings.sortMode
@@ -690,8 +694,6 @@ private fun SmartSortSheet(state: SmartStreamsState, onDismiss: () -> Unit) {
             }
         }
         GroupCard {
-            DubsFirstRow(state.settings)
-            GroupDivider()
             SwitchRow(
                 title = stringResource(Res.string.smart_streams_remember),
                 subtitle = stringResource(Res.string.smart_streams_remember_description),
@@ -702,18 +704,28 @@ private fun SmartSortSheet(state: SmartStreamsState, onDismiss: () -> Unit) {
     }
 }
 
-/** Fork (22 Dec): foreign films and anime in their own language, or dubbed. */
+/**
+ * Fork (24 Dec): which language comes first, in the list and in the player. Films and series have their own
+ * choice and anime has its own; both are remembered.
+ */
 @Composable
-private fun DubsFirstRow(settings: SmartStreamSettings) {
-    SwitchRow(
-        title = "Dubs first",
-        subtitle = "Foreign films and anime: put versions dubbed in your language above the original audio.",
-        checked = settings.dubsFirst,
-        onCheckedChange = { checked ->
-            SmartStreamSettingsRepository.update { it.copy(dubsFirst = checked) }
-            com.nuvio.app.core.logging.InAppLogger.info("Streams/Sort", "Dubs first turned ${if (checked) "on" else "off"}")
-        },
-    )
+private fun LanguageChoiceRow(settings: SmartStreamSettings, anime: Boolean, title: String) {
+    SettingSegmentRow(title = title) {
+        Segmented(
+            options = listOf(false, true),
+            selected = if (anime) settings.animeDub else settings.dubsFirst,
+            label = { second -> if (!second) "Original" else if (anime) "English dub" else "My language" },
+            onSelect = { second ->
+                SmartStreamSettingsRepository.update { if (anime) it.copy(animeDub = second) else it.copy(dubsFirst = second) }
+                com.nuvio.app.core.logging.InAppLogger.info(
+                    "Streams/Sort",
+                    "language for ${if (anime) "anime" else "films and series"} set to " +
+                        ForkLanguageChoice.name(anime, dubsFirst = second, animeDub = second),
+                )
+            },
+            modifier = Modifier.width(196.dp),
+        )
+    }
 }
 
 /** Fork (22 Dec): the reasons under a stream, in plain words. */
@@ -879,7 +891,9 @@ internal fun SmartStreamPreferencesSheet(onDismiss: () -> Unit) {
                 )
             }
             GroupDivider()
-            DubsFirstRow(settings)
+            LanguageChoiceRow(settings, anime = false, title = "Films and series")
+            GroupDivider()
+            LanguageChoiceRow(settings, anime = true, title = "Anime")
             GroupDivider()
             SwitchRow(
                 title = stringResource(Res.string.smart_streams_remember),

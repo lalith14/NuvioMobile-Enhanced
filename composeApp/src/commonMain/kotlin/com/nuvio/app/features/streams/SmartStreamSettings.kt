@@ -52,8 +52,10 @@ internal data class SmartStreamSettings(
     val mobileData: SmartMobileData = SmartMobileData.SAVE_DATA,
     val autoPlay: Boolean = false,
     val smartSorting: Boolean = true,
-    /** Fork (22 Dec): foreign films and anime: a dub in your language before the original audio. */
+    /** Fork (24 Dec): films and series: My language (true) or Original. See [ForkLanguageChoice]. */
     val dubsFirst: Boolean = false,
+    /** Fork (24 Dec): anime: the English dub (true) or Original. */
+    val animeDub: Boolean = false,
 )
 
 internal expect object SmartStreamSettingsStorage {
@@ -90,6 +92,7 @@ internal object SmartStreamSettingsRepository {
             "auto=${if (settings.autoPlay) 1 else 0}",
             "smartsort=${if (settings.smartSorting) 1 else 0}",
             "dubs=${if (settings.dubsFirst) 1 else 0}",
+            "animedub=${if (settings.animeDub) 1 else 0}",
             "res=${f.resolutions.joinToString(",") { it.name }}",
             "hdr=${f.hdr.joinToString(",") { it.name }}",
             "codec=${f.codecs.joinToString(",") { it.name }}",
@@ -115,6 +118,8 @@ internal object SmartStreamSettingsRepository {
             autoPlay = map["auto"] == "1",
             smartSorting = map["smartsort"] != "0",
             dubsFirst = map["dubs"] == "1",
+            // "Dubs first" was one switch for anime too.
+            animeDub = (map["animedub"] ?: map["dubs"]) == "1",
             filters = SmartStreamFilters(
                 resolutions = enumSet<SmartResolution>(map["res"]),
                 hdr = enumSet<SmartHdrFilter>(map["hdr"]),

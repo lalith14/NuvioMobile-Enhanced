@@ -3,15 +3,26 @@ package com.nuvio.app.features.player
 import androidx.compose.ui.Modifier
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.details.MetaDetailsUiState
+import com.nuvio.app.features.streams.SmartStreamSettingsRepository
 import com.nuvio.app.features.tmdb.TmdbEnrichment
 import com.nuvio.app.features.tmdb.TmdbMetadataService
 import com.nuvio.app.features.tmdb.TmdbSettings
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class OriginalAudioPreferenceTest {
+    // Fork: these are about the player's own audio setting, which counts when smart sorting is off. The sort
+    // menu's language choice: ForkLanguageChoiceTest.
+    @BeforeTest
+    fun smartSortingOff() = SmartStreamSettingsRepository.update { it.copy(smartSorting = false) }
+
+    @AfterTest
+    fun smartSortingOn() = SmartStreamSettingsRepository.update { it.copy(smartSorting = true) }
+
     @Test
     fun tmdbDetailsAvailableBeforePlaybackSelectOriginalAudio() {
         val controller = RecordingController(audioTracks())

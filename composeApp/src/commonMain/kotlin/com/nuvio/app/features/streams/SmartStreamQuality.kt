@@ -64,6 +64,12 @@ internal data class SmartStreamInfo(
     val otherTitle: Boolean = false,
     /** Fork (22 Dec): the release group, when it's a known good or a known poor one. */
     val group: ForkReleaseGroup? = null,
+    /** Fork (24 Dec): what the soundtracks probably take (Mbps). */
+    val soundMbps: Double = 0.7,
+    val special: ForkSpecial? = null,
+    val madeDolbyVision: Boolean = false,
+    val tenBit: Boolean = false,
+    val fixed: Boolean = false,
 ) {
     fun summary(instantLabel: String?): String = listOfNotNull(
         resolution?.label,
@@ -118,15 +124,17 @@ internal object SmartStreamQuality {
 
     private val remux = ForkWords("remux")
     private val bluray = ForkWords("bluray", "blu ray", "bdrip", "brrip", "bd")
+    private val tenBitWords = ForkWords("10bit", "10 bit", "hi10p", "hi10")
+    private val fixedWords = ForkWords("repack", "proper", "repack2", "rerip")
     private val webdl = ForkWords("web dl", "webdl", "web")
-    private val webrip = ForkWords("webrip", "web rip")
+    private val webrip = ForkWords("webrip", "web rip", "web dlrip", "webdlrip", "webdl rip")
     private val hdtv = ForkWords("hdtv", "pdtv", "dsr")
     private val lowQuality = ForkWords("cam", "camrip", "hdcam", "hdts", "telesync", "hdtc", "telecine", "scr", "screener", "dvdscr", "r5")
 
     // Fork (11 Dec): junk seen in real lists (Spider-Man: Brand New Day, 272 streams).
     // Fork (22 Dec): split in two. "ai", "3d", "sample", "trailer", "cam"... are also words in titles
     // ("Step Up 3D"), so they only count after the year / SxxEyy / resolution.
-    private val aiProcessed = ForkWords("rife", "interpolated", "interpolation", "svp", "upscaled", "upscale", "upscaling", "ai upscale")
+    private val aiProcessed = ForkWords("rife", "interpolated", "interpolation", "svp", "upscaled", "upscale", "upscaling", "ai upscale", "ai enhanced", "ai remaster", "ai remastered", "regrade", "regraded", "re graded", "upsuhd", "uprez", "aius")
     private val aiWord = ForkWords("ai")
     private val fakeHdrWords = ForkWords("sdr to hdr", "sdr2hdr", "fake hdr", "converted hdr", "hdr converted", "hdr conversion")
     private val hlgWord = ForkWords("hlg")
@@ -204,6 +212,8 @@ internal object SmartStreamQuality {
         val parsed = stream.clientResolve?.stream?.raw?.parsed
         val junk = junkReason(text, details, after)
         val ownTexts = texts(stream)
+        val group = ForkReleaseGroup.read(ownTexts)
+        val languages = SmartLanguageReader.read(raw, parsed?.languages.orEmpty(), title.originalLanguage)
 
         return SmartStreamInfo(
             resolution = readResolution(text, parsed?.resolution),
@@ -214,15 +224,27 @@ internal object SmartStreamQuality {
             sizeBytes = stream.behaviorHints.videoSize?.takeIf { it > 0 } ?: readSize(raw),
             instant = readInstant(stream, raw),
             isLowQuality = junk != null,
-            languages = SmartLanguageReader.read(raw, parsed?.languages.orEmpty(), title.originalLanguage),
+            languages = languages,
             dolbyVisionWithHdr10 = hasHdr10Underneath(text, parsed?.hdr.orEmpty()),
             junkReason = junk,
             smallEncodeGroup = smallEncoders.containsMatchIn(text),
             imax = imaxWord.containsMatchIn(text),
             highFrameRate = highFps.containsMatchIn(text),
             otherTitle = title.isAnotherSeries(ownTexts),
-            group = ForkReleaseGroup.read(ownTexts),
+            group = group,
+            soundMbps = ForkPicture.soundMbps(text, languages.codes.size),
+            special = ForkSpecial.read(details, ownName(stream, title), ownTexts),
+            madeDolbyVision = ForkReleaseGroup.makesDolbyVision(ownTexts),
+            tenBit = tenBitWords.containsMatchIn(text),
+            fixed = fixedWords.containsMatchIn(details),
         )
+    }
+
+    /** The played file's own name without the title: a film inside a torrent called "Trilogy + Extras" is no extra. */
+    private fun ownName(stream: StreamItem, title: ForkTitleWords): ForkText {
+        val name = stream.behaviorHints.filename ?: forkFileName(stream)
+            ?: (stream.title ?: stream.description)?.lineSequence()?.firstOrNull { it.isNotBlank() }.orEmpty()
+        return ForkText(ForkWords.spaced(title.strip(ForkTitleWords.withoutApostrophes(name.substringAfterLast('/').lowercase()))))
     }
 
     /** The addon's own texts, line breaks kept (the badge texts above are joined into one line). */

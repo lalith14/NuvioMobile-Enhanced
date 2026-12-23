@@ -22,7 +22,11 @@ internal object ForkSameFile {
         val shown: SmartRankedStream,
         /** The other copies, best first. */
         val others: List<SmartRankedStream>,
-    )
+        /** The shown copy as the addon sent it, without the other copies' badges. */
+        private val original: StreamItem = shown.stream,
+    ) {
+        fun holds(stream: StreamItem): Boolean = shown.stream == stream || original == stream || others.any { it.stream == stream }
+    }
 
     private const val GiB = 1_073_741_824.0
     private const val MinExactBytes = 50_000_000L
@@ -132,6 +136,7 @@ internal object ForkSameFile {
             Joined(
                 shown = if (stream === best.stream) best.ranked else best.ranked.copy(stream = stream),
                 others = all.filter { it !== best }.sortedByDescending { it.ranked.score }.map { it.ranked },
+                original = best.stream,
             )
         }
     }

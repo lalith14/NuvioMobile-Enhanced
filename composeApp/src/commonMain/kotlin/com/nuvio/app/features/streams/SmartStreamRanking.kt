@@ -72,6 +72,8 @@ internal data class SmartTarget(
     val runtimeSeconds: Int? = null,
     /** Fork (22 Dec): a dub before the original audio, and this connection's measured speed (Mbps). */
     val dubsFirst: Boolean = false,
+    val anime: Boolean = false,
+    val animeDub: Boolean = false,
     val connectionMbps: Double? = null,
     /** Fork (22 Dec): a phone's HDR screen: HDR counts more than 4K's extra detail. */
     val hdrBefore4K: Boolean = false,
@@ -86,8 +88,31 @@ internal object SmartStreamRanking {
     fun runtimeSeconds(isEpisode: Boolean): Int = if (isEpisode) 45 * 60 else 120 * 60
 
     internal fun target(device: SmartDeviceProfile, settings: SmartStreamSettings): SmartTarget {
-        val saveData = !device.onWifi && settings.mobileData == SmartMobileData.SAVE_DATA
         val original = SmartTitleLanguage.current()
+        return targetFor(
+            device = device,
+            settings = settings,
+            original = original,
+            languages = runCatching { SmartLanguageReader.preferredLanguages(original) }.getOrDefault(emptyList()),
+            secondChoice = runCatching { SmartLanguageReader.chosenSecondLanguage() }.getOrNull(),
+            runtimeSeconds = runCatching { SmartTitleLanguage.runtimeSeconds() }.getOrNull(),
+            connectionMbps = runCatching { ForkConnectionSpeed.mbps(device.onWifi) }.getOrNull(),
+            anime = runCatching { SmartTitleLanguage.isAnime() }.getOrDefault(false),
+        )
+    }
+
+    /** [target] with everything given: also used by the saved sorting situations (SmartSortingSituationsTest). */
+    internal fun targetFor(
+        device: SmartDeviceProfile,
+        settings: SmartStreamSettings,
+        original: String?,
+        languages: List<String>,
+        secondChoice: String?,
+        runtimeSeconds: Int?,
+        connectionMbps: Double?,
+        anime: Boolean,
+    ): SmartTarget {
+        val saveData = !device.onWifi && settings.mobileData == SmartMobileData.SAVE_DATA
         // Fork (11 Dec): 4K only where it's worth it: the device plays 4K comfortably (hardware decoding,
         // plenty of memory) AND shows the difference (an HDR screen, where 4K releases bring HDR; or a
         // tablet/TV screen). Otherwise 1080p (before, every phone aimed at its screen height, e.g. 1290,
@@ -129,14 +154,16 @@ internal object SmartStreamRanking {
             sweetLowMbps = low,
             sweetHighMbps = high,
             saveData = saveData,
-            languages = runCatching { SmartLanguageReader.preferredLanguages(original) }.getOrDefault(emptyList()),
-            secondChoice = runCatching { SmartLanguageReader.chosenSecondLanguage() }.getOrNull(),
+            languages = languages,
+            secondChoice = secondChoice,
             originalLanguage = original,
             prefer4K = lines >= 2160,
             deviceNote = deviceNote,
-            runtimeSeconds = runCatching { SmartTitleLanguage.runtimeSeconds() }.getOrNull(),
+            runtimeSeconds = runtimeSeconds,
             dubsFirst = settings.dubsFirst,
-            connectionMbps = runCatching { ForkConnectionSpeed.mbps(device.onWifi) }.getOrNull(),
+            anime = anime,
+            animeDub = settings.animeDub,
+            connectionMbps = connectionMbps,
             hdrBefore4K = lines >= 2160 && device.screen.hdr && !bigScreen &&
                 settings.resolutionLimit == SmartResolutionLimit.AUTO,
         )
@@ -168,8 +195,8 @@ internal object SmartStreamRanking {
         badBefore?.let { add("${it.words} before" to it.points) }
         add(
             when (info.instant) {
-                SmartInstant.YES -> "ready" to 40.0
-                SmartInstant.UNKNOWN -> "maybe ready" to 15.0
+                SmartInstant.YES -> "ready" to 60.0
+                SmartInstant.UNKNOWN -> "maybe ready" to 25.0
                 SmartInstant.NO -> "not ready" to 0.0
             },
         )
@@ -179,7 +206,7 @@ internal object SmartStreamRanking {
         val mbps = info.sizeBytes?.let { it * 8.0 / (knownRuntime ?: runtimeSeconds) / 1_000_000.0 }
         // Fork (22 Dec): a 4K file under half the size 4K needs looks no better than 1080p (a 5 GB 4K film
         // beat a 14 GB Blu-ray 1080p), so it gets 1080p's points and half the HDR points.
-        val tiny4K = lines == 2160 && knownRuntime != null && mbps != null && mbps < 6.0
+        val tiny4K = lines == 2160 && knownRuntime != null && mbps != null && mbps < 5.0
         val countedLines = if (tiny4K) 1080 else lines
         add(
             (info.resolution?.label ?: "resolution?") + (if (tiny4K) " but tiny" else "") to
@@ -196,42 +223,28 @@ internal object SmartStreamRanking {
         if (target.explicitLimit != null && lines != null && lines > target.explicitLimit) add("over your limit" to -25.0)
         if (lines != null && lines > device.maxComfortableLines) add("too heavy for this device" to -60.0)
 
-        var low = when (lines) {
-            2160 -> 12.0
-            1080 -> 4.0
-            720 -> 2.0
-            480 -> 0.8
-            else -> target.sweetLowMbps
-        }
+        // Fork (24 Dec): the picture, from what the size leaves for it (ForkPicture), and what is too big to be useful.
         var high = when (lines) {
-            // Fork (22 Dec): on a phone 4K looks its best from about 12 to 25 Mbps (a 40 GB IMAX file at
-            // 39 Mbps tied with a 20 GB one and came first). Tablets and TVs keep up to 40.
             2160 -> if (device.screen.externalDisplay || device.screen.isTablet) 40.0 else 25.0
             1080 -> 15.0
             720 -> 6.0
             480 -> 3.0
             else -> target.sweetHighMbps
         }
-        if (info.smallEncodeGroup) low *= 1.5
-        if (target.saveData) {
-            low = min(low, 2.5)
-            high = min(high, 6.0)
-        }
+        if (target.saveData) high = min(high, 6.0)
         if (mbps == null) {
-            add("size?" to 4.0)
+            add("size?" to 5.0)
         } else {
-            val label = "${(mbps * 10).toInt() / 10.0} Mbps"
-            when {
-                knownRuntime != null && mbps < 0.5 -> add("$label: too small to be the real thing" to -100.0)
-                mbps < low -> {
-                    add(label to 10.0 * mbps / low)
-                    if (mbps < low / 2) add("squeezed" to -10.0)
-                }
-                mbps <= high -> add(label to 10.0)
-                else -> {
-                    val perDoubling = if (target.saveData) 20.0 else 10.0
-                    add("$label: bigger than needed" to 10.0 - min(40.0, perDoubling * log2(mbps / high)))
-                }
+            val total = "${(mbps * 10).toInt() / 10.0}"
+            val fromDisc = info.source == SmartSource.BLURAY || info.source == SmartSource.REMUX
+            val picture = ForkPicture.pictureMbps(mbps, info.soundMbps, info.codec)
+            if (knownRuntime != null && mbps < 0.5) {
+                add("$total Mbps: too small to be the real thing" to -100.0)
+            } else {
+                add("$total Mbps, picture ${(picture * 10).toInt() / 10.0}" to
+                    if (target.saveData) min(9.0, ForkPicture.points(picture * 2.5, lines, fromDisc)) else ForkPicture.points(picture, lines, fromDisc))
+                val tooBig = ForkPicture.tooBig(mbps, high, target.saveData)
+                if (tooBig < 0) add("bigger than needed" to tooBig)
             }
         }
 
@@ -283,12 +296,16 @@ internal object SmartStreamRanking {
         val group = info.group
         when {
             group != null -> add("${group.trust.words} ${group.name}" to group.trust.points)
-            info.smallEncodeGroup -> add("small-encode group" to -3.0)
+            info.smallEncodeGroup -> add("small-encode group" to -4.0)
         }
         if (info.imax) add("IMAX" to 2.0)
+        if (info.madeDolbyVision && info.hdr != null) add("home-made Dolby Vision" to -8.0)
+        if (info.codec == SmartCodec.H264 && info.tenBit) add("10-bit H.264, no video chip for it" to -20.0)
+        info.special?.let { add(it.words to it.points) }
+        if (info.fixed) add("repaired release" to 0.5)
         if (info.highFrameRate && info.junkReason == null) add("50/60 fps" to -15.0)
 
-        val (language, languageLabel) = languageParts(info.languages, target)
+        val (language, languageLabel) = languageParts(info.languages, target, trusted = (info.group?.trust?.points ?: 0.0) > 0)
         add("language $languageLabel" to language)
 
         if (info.otherTitle) add("looks like another title" to -40.0)
@@ -357,7 +374,7 @@ internal object SmartStreamRanking {
     }
 
     /** Fork (22 Dec): the best score; as good as equal (a point) goes to the smaller file. */
-    private val bestFirst = compareByDescending<SmartRankedStream> { it.score.roundToInt() }
+    private val bestFirst = compareByDescending<SmartRankedStream> { (it.score * 10).roundToInt() }
         .thenBy { it.info.sizeBytes ?: Long.MAX_VALUE }
         .thenBy { it.index }
 
@@ -369,25 +386,31 @@ internal object SmartStreamRanking {
     }
 
     /**
-     * Fork (22 Dec, rebuilt): language points. The title's original audio comes first (the owner's rule:
-     * films and anime in their own language, not the dub): 34 when it's one of your languages, 32 when not.
-     * A dub gets 6 (your first language) down to 2. With "Dubs first" on it turns around for titles not in
-     * your languages: your first language 30, the second 22, other ones 12, the original -6.
-     * A file with several languages counts as its best one, 3 less when it has languages you don't need.
+     * Fork (22 Dec, new rules 24 Dec): language points. On "Original" the title's own language comes first (34
+     * when it's one of your languages, 32 when not); a dub gets 6 (your first language) down to 2. On "My
+     * language" it turns around for titles not in your languages: your first language 30, the second 22, others
+     * 12, the original 8. Anime has its own choice: the original or the English dub, never another dub.
+     * A file with several languages counts as its best one, 1 to 5 less when it has languages you don't need.
      * "MULTi" / "Dual audio" without a list almost always has the original: 4 less than a stated one. No
-     * language written counts as the original (2 less). Only other languages: -25.
+     * language written counts as the original (1 less). Only other languages: -45.
      */
     internal fun languageScore(languages: SmartStreamLanguages, target: SmartTarget): Double =
         languageParts(languages, target).first
 
-    internal fun languageParts(languages: SmartStreamLanguages, target: SmartTarget): Pair<Double, String> {
+    internal fun languageParts(languages: SmartStreamLanguages, target: SmartTarget, trusted: Boolean = false): Pair<Double, String> {
         val preferred = target.languages
         val primary = preferred.firstOrNull()
         val original = target.originalLanguage
         val foreign = original != null && original !in preferred
         val dubsWin = target.dubsFirst && foreign
         fun weight(code: String): Double? = when {
-            code == original -> if (!foreign) 34.0 else if (dubsWin) -6.0 else 32.0
+            // Anime: the original or the English dub, whatever your languages are.
+            target.anime -> when (code) {
+                original ?: "ja" -> if (target.animeDub) 8.0 else 32.0
+                "en" -> if (target.animeDub) 30.0 else 6.0
+                else -> null
+            }
+            code == original -> if (!foreign) 34.0 else if (dubsWin) 8.0 else 32.0
             original != null && !dubsWin -> when (code) {
                 primary -> 6.0
                 target.secondChoice -> 4.0
@@ -399,7 +422,7 @@ internal object SmartStreamRanking {
             code in preferred -> 12.0
             else -> null
         }
-        val written = languages.codes
+        val written = if (target.anime && languages.codes.isEmpty() && languages.dubbed) setOf("en") else languages.codes
         // What the file probably has: (language, points taken off for not being stated).
         val has = buildMap {
             written.forEach { put(it, 0.0) }
@@ -410,11 +433,14 @@ internal object SmartStreamRanking {
                 if (original == null && primary != null && primary !in written) put(primary, 8.0)
             }
             if (written.isEmpty() && !languages.multiAudio) {
-                (original ?: "en".takeIf { primary == "en" })?.let { put(it, 2.0) }
+                (original ?: (if (target.anime) "ja" else "en".takeIf { primary == "en" }))?.let { put(it, 1.0) }
             }
         }
         val best = has.mapNotNull { (code, off) -> weight(code)?.let { it - off } }.maxOrNull()
-        val extra = if (written.size > 1 && written.any { it !in preferred && it != original }) 3.0 else 0.0
+        val extra = if (written.size > 1 && written.any { it !in preferred && it != original && !(target.anime && it == "en") }) {
+            // A trusted group's copy with every language is the shop's own file; others are mostly made for that other language.
+            if (trusted) 1.0 else if (written.first() !in preferred && written.first() != original) 5.0 else 3.0
+        } else 0.0
         val label = when {
             written.isEmpty() && languages.multiAudio -> "multi (not listed)"
             written.isEmpty() -> "none written" + (has.keys.firstOrNull()?.let { "=$it" } ?: "")
@@ -422,7 +448,7 @@ internal object SmartStreamRanking {
         }
         return when {
             best != null -> (best - extra) to label
-            has.isNotEmpty() && primary != null -> -25.0 to label
+            has.isNotEmpty() && primary != null -> -45.0 to label
             else -> 0.0 to label
         }
     }
@@ -552,9 +578,11 @@ internal object SmartStreamRanking {
         device: SmartDeviceProfile,
         debridEnabled: Boolean,
         isEpisode: Boolean,
+        /** What to aim for; only the saved sorting situations give their own. */
+        aim: SmartTarget? = null,
     ): SmartStreamsResult {
         val runtime = runtimeSeconds(isEpisode)
-        val target = target(device, settings)
+        val target = aim ?: target(device, settings)
         fun infoOf(stream: StreamItem): SmartStreamInfo = SmartStreamQuality.cached(stream)
 
         val candidates = allState.groups.flatMap { it.streams }
@@ -614,7 +642,7 @@ internal object SmartStreamRanking {
             total -= ordered.size - unique.size
             // "Best match" is the card that's shown for that file.
             best = best?.let { pick ->
-                joined.firstOrNull { card -> card.shown.stream == pick.stream || card.others.any { it.stream == pick.stream } }
+                joined.firstOrNull { card -> card.holds(pick.stream) }
                     ?.let { SmartPick(it.shown.stream, it.shown.info, reasons(it.shown.info, device, target)) } ?: pick
             }
             if (!allState.isAnyLoading) logSort(unique, target, device, runtime, ordered.size - unique.size)
@@ -644,8 +672,8 @@ internal object SmartStreamRanking {
     }
 
     /**
-     * Fork (11 Dec): one line when the top 3 changes: what was decided about this device, the
-     * languages, the title's language and length, and each top file's points part by part.
+     * Fork (11 Dec; the top 10 since 24 Dec): when the top changes: what was decided about this device, the
+     * languages, the title's language and length, then a line per file with its points part by part.
      */
     private fun logSort(
         sorted: List<SmartRankedStream>,
@@ -654,7 +682,7 @@ internal object SmartStreamRanking {
         runtime: Int,
         duplicatesHidden: Int,
     ) {
-        val top = sorted.take(3)
+        val top = sorted.take(10)
         if (top.isEmpty()) return
         val parts = top.mapIndexed { i, r ->
             val name = (forkFileName(r.stream) ?: r.stream.description ?: r.stream.title ?: r.stream.name).orEmpty()
@@ -663,17 +691,18 @@ internal object SmartStreamRanking {
             val breakdown = scoreParts(r.info, device, target, runtime, ForkBadSources.kindOf(r.stream))
                 .filter { it.second != 0.0 }
                 .joinToString(", ") { (what, points) -> "$what ${if (points > 0) "+" else ""}${points.toInt()}" }
-            "${i + 1}) ${r.score.toInt()} pts [$breakdown] $name"
+            "${i + 1}) ${(r.score * 10).roundToInt() / 10.0} pts [$breakdown] $name"
         }
         val line = "device: ${target.deviceNote}; languages ${target.languages.joinToString(",").ifEmpty { "none" }}" +
             " (second choice ${target.secondChoice ?: "none"}), title's language ${target.originalLanguage ?: "unknown"}, " +
-            "${if (target.dubsFirst) "dubs first" else "original audio first"}, " +
+            "${if (target.anime) "anime" else "film or series"}: ${ForkLanguageChoice.name(target.anime, target.dubsFirst, target.animeDub)}, " +
             "speed ${target.connectionMbps?.let { "${it.toInt()} Mbps" } ?: "not measured yet"}, " +
             "length ${target.runtimeSeconds?.let { "${it / 60} min" } ?: "unknown (${runtime / 60} min assumed)"}; " +
-            "${sorted.size} streams" + (if (duplicatesHidden > 0) " ($duplicatesHidden duplicates hidden)" else "") + "; " +
-            parts.joinToString("; ")
-        if (line == lastSortLog) return
-        lastSortLog = line
+            "${sorted.size} streams" + (if (duplicatesHidden > 0) " ($duplicatesHidden duplicates hidden)" else "") + "; the top ${top.size}:"
+        val all = line + parts.joinToString("\n")
+        if (all == lastSortLog) return
+        lastSortLog = all
         InAppLogger.info("Streams/Sort", line)
+        parts.forEach { InAppLogger.info("Streams/Sort", it) }
     }
 }

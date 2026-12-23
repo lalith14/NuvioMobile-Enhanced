@@ -6,11 +6,14 @@ import com.nuvio.app.features.player.AudioLanguageOption
 import com.nuvio.app.features.player.DeviceLanguagePreferences
 import com.nuvio.app.features.player.normalizeLanguageCode
 import com.nuvio.app.features.player.PlayerSettingsRepository
+import com.nuvio.app.features.player.isAnimeContent
 import com.nuvio.app.features.player.resolvePreferredAudioLanguageTargets
 
 internal data class SmartStreamLanguages(
     val codes: Set<String>,
     val multiAudio: Boolean,
+    /** Fork (24 Dec): "dubbed" without a language, or a group that only makes English anime dubs. */
+    val dubbed: Boolean = false,
 )
 
 internal object SmartLanguageReader {
@@ -71,6 +74,9 @@ internal object SmartLanguageReader {
         "🇩🇰" to "da", "🇳🇴" to "no", "🇫🇮" to "fi", "🇷🇴" to "ro",
     )
 
+    private val dubTokens = setOf("dub", "dubbed", "engdub", "dubs")
+    private val dubGroups = Regex("\\[(?:golumpa|yameii|kamifs|kaidubs)]|-(?:golumpa|yameii|kamifs|kaidubs)\\b")
+
     private val multiTokens = setOf("multi", "dual", "multiaudio", "dualaudio")
 
     /**
@@ -119,7 +125,7 @@ internal object SmartLanguageReader {
             codes += originalLanguage?.takeIf { it in indianLanguages } ?: "hi"
         }
         val multi = (before + after).any { it in multiTokens }
-        return SmartStreamLanguages(codes = codes, multiAudio = multi)
+        return SmartStreamLanguages(codes = codes, multiAudio = multi, dubbed = !multi && (after.any { it in dubTokens } || dubGroups.containsMatchIn(raw)))
     }
 
     /** The first half of every flag letter. */
@@ -197,12 +203,25 @@ internal object SmartLanguageReader {
     fun preferredLanguages(originalLanguage: String? = null): List<String> {
         val settings = PlayerSettingsRepository.uiState.value
         return resolvePreferredAudioLanguageTargets(
-            preferredAudioLanguage = settings.preferredAudioLanguage,
+            preferredAudioLanguage = ownLanguageSetting(settings.preferredAudioLanguage),
             secondaryPreferredAudioLanguage = settings.secondaryPreferredAudioLanguage,
             deviceLanguages = DeviceLanguagePreferences.preferredLanguageCodes(),
             contentOriginalLanguage = originalLanguage,
         ).map { it.substringBefore('-') }.distinct()
     }
+
+    /**
+     * Fork (24 Dec): "Original language" and "Default" in the player's settings name no language of yours: then the
+     * iPhone's own languages count.
+     */
+    fun ownLanguageSetting(preferredAudioLanguage: String): String =
+        if (preferredAudioLanguage.equals(AudioLanguageOption.ORIGINAL, ignoreCase = true) ||
+            preferredAudioLanguage.equals(AudioLanguageOption.DEFAULT, ignoreCase = true)
+        ) {
+            AudioLanguageOption.DEVICE
+        } else {
+            preferredAudioLanguage
+        }
 
     /** Fork: the second audio language the user picked in settings (not one of the iPhone's languages). */
     fun chosenSecondLanguage(): String? {
@@ -245,8 +264,12 @@ internal object SmartTitleLanguage {
     private var wordsFor: String? = null
     private var savedWords: ForkTitleWords = ForkTitleWords.None
 
+    /** Only for the saved sorting situations (SmartSortingSituationsTest), which have no title page. */
+    internal var givenWords: ForkTitleWords? = null
+
     /** Fork (22 Dec): the title's and episode's own words, kept out of the reading of file names. */
     fun words(): ForkTitleWords {
+        givenWords?.let { return it }
         val s = season
         val e = episode
         val asked = "$type|$metaId|$s|$e"
@@ -310,6 +333,13 @@ internal object SmartTitleLanguage {
             )
             changes.value = changes.value + 1
         }
+    }
+
+    /** Fork (24 Dec): anime has its own language choice (Original / English dub). */
+    fun isAnime(): Boolean {
+        val meta = meta() ?: return ForkLanguageChoice.countsAsAnime(isAnimeContent(metaId, emptyList(), null), null)
+        val looksLikeIt = isAnimeContent(metaId, meta.genres, meta.country) || isAnimeContent(meta.id, meta.genres, meta.country)
+        return ForkLanguageChoice.countsAsAnime(looksLikeIt, current())
     }
 
     fun current(): String? = meta()?.language?.let(SmartLanguageReader::codeOf)
