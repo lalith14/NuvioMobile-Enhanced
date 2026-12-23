@@ -130,10 +130,15 @@ internal class SeekPreviewTaps {
     var count = 0
         private set
 
+    /** Scenes that passed the finger since the ribbon opened, also the ones that flew by. */
+    var passed = 0
+        private set
+
     fun start(film: Float) {
         scene = film.roundToInt()
         lastMs = 0L
         count = 0
+        passed = 0
     }
 
     /** [film] is the finger's place in scenes. True: tap now. */
@@ -141,6 +146,7 @@ internal class SeekPreviewTaps {
         if (abs(film - scene) < PassedAt) return false
         val next = film.roundToInt()
         val calm = abs(next - scene) == 1 && nowMs - lastMs >= FastMs
+        passed += abs(next - scene)
         scene = next
         lastMs = nowMs
         if (calm) count++

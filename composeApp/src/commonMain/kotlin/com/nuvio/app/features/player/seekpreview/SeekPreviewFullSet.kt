@@ -4,6 +4,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
+import com.nuvio.app.core.logging.ForkCheck
+import com.nuvio.app.core.logging.ForkChecks
 import com.nuvio.app.core.logging.InAppLogger
 import com.nuvio.app.core.ui.smooth.SmoothnessMode
 import com.nuvio.app.core.ui.smooth.SmoothnessReason
@@ -1244,7 +1246,12 @@ internal class SeekPreviewFullSet(
                 InAppLogger.warn(Tag, "source list failed: ${it.message}")
                 emptyList()
             }
-            val candidates = SeekPreviewCopies.candidates(streams, url, durationS, exclude = triedCopies)
+            // Fork (24 Dec): the copy used for this file last time is tried first.
+            val known = SeekPreviewKnownCopies.find(contentKey, url).takeUnless { afterDrift }
+            val candidates = SeekPreviewCopies.candidates(streams, url, durationS, exclude = triedCopies, remembered = known)
+            if (known != null && candidates.none { it.remembered != null }) {
+                InAppLogger.info(Tag, "the light copy used last time isn't offered any more: looking for another")
+            }
             if (candidates.isEmpty()) {
                 InAppLogger.info(
                     Tag,
@@ -1299,8 +1306,11 @@ internal class SeekPreviewFullSet(
                         if (afterDrift) "no new pictures (never back to 4K), keeping ${available.size} made" else "staying on the playing file (gentle 4K)",
                 )
                 if (afterDrift) noNewPictures = true
+                SeekPreviewKnownCopies.forget(contentKey, url)
+                ForkChecks.look(ForkCheck.CopySooner, "none of ${candidates.size} light copies matched, after ${searchMark.elapsedNow().inWholeSeconds} s")
                 return false
             }
+            noteFoundCopy(match, candidates, searchMark.elapsedNow().inWholeSeconds)
             runCatching { match.source.close() }
             if (closed) return false
             pictureShiftMs = match.shiftMs
@@ -1328,6 +1338,19 @@ internal class SeekPreviewFullSet(
             return true
         } finally {
             copySearching = false
+        }
+    }
+
+    /** Fork (24 Dec): remembers the copy for the next time, and says how the search went (the check list). */
+    private fun noteFoundCopy(match: SeekPreviewCopyMatch, candidates: List<SeekPreviewCopyCandidate>, seconds: Long) {
+        SeekPreviewKnownCopies.remember(contentKey, url, match.candidate.url, match.shiftMs, match.scale)
+        val place = candidates.indexOf(match.candidate) + 1
+        ForkChecks.works(ForkCheck.CopySooner, "found in $seconds s, number $place of ${candidates.size} (41 s for the 4th before)")
+        val offered = candidates.any { it.remembered != null }
+        when {
+            match.candidate.remembered != null -> ForkChecks.works(ForkCheck.CopyRemembered, "the copy from last time, ready in $seconds s")
+            offered -> ForkChecks.look(ForkCheck.CopyRemembered, "the copy from last time didn't win: another one matched sooner")
+            else -> ForkChecks.look(ForkCheck.CopyRemembered, "a new copy, kept for the next time you open this file")
         }
     }
 

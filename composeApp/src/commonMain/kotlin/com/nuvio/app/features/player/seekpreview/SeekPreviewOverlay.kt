@@ -46,6 +46,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nuvio.app.core.logging.ForkCheck
+import com.nuvio.app.core.logging.ForkChecks
 import com.nuvio.app.core.logging.InAppLogger
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.core.ui.nuvioTypeScale
@@ -250,8 +252,14 @@ private fun SeekPreviewPictures(
             InAppLogger.info(
                 "Player/SeekPreview",
                 "ribbon closed: ${pictures.frames} frames drawn over ${pictures.movingNs / 1_000_000L} ms of movement, " +
-                    "${pictures.slowFrames} slow (over 25 ms), ${pictures.taps.count} taps",
+                    "${pictures.slowFrames} slow (over 25 ms), ${pictures.taps.count} taps for ${pictures.taps.passed} scenes",
             )
+            val taps = pictures.taps
+            when {
+                taps.passed == 0 -> Unit
+                taps.count > 0 -> ForkChecks.works(ForkCheck.RibbonTaps, "${taps.count} taps for ${taps.passed} scenes that passed")
+                else -> ForkChecks.look(ForkCheck.RibbonTaps, "no taps for ${taps.passed} scenes (right if they flew by)")
+            }
         }
     }
 
