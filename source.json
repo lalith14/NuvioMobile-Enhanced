@@ -20,6 +20,16 @@
       "category": "entertainment",
       "versions": [
         {
+          "version": "1.1.0-beta.10",
+          "buildVersion": "168",
+          "date": "2026-12-23T07:27:39Z",
+          "localizedDescription": "What's new in this build:\n• Updated to Nuvio Enhanced 1.1.0-beta.10 (luqmanfadlli's newest release)\n• Sliding up on the seek bar now opens a ribbon of small scenes that glides with your finger; slide down to fold it away. The big picture stays in place.\n• Long stream lists are sorted much sooner, and the best match is highlighted in the list again.\n• Includes everything from Nuvio Enhanced 1.1.0-beta.10.\n• Streams from well-known, trusted release groups rank a little higher and known low-quality ones lower. On phones with an HDR screen, HDR now counts more than 4K.\n• Seek bar: a steadier film roll that stays open while your finger is down. Streams: no repeats anywhere, a clean list without a highlighted card, and very large 4K files no longer come first on a phone.\n• Streams: files with different audio languages always stay separate.\n• Streams: the same file from Torrentio and Comet now shows once, with all its badges, and if its link doesn't start the other addon's link is used. Camera copies named TS or TC no longer show up as good files.\n• Seek bar: always at full speed, all pictures are made in every video.\n• Seek bar: the picture no longer gets stuck while you drag, and sliding up opens a smooth film roll of the scenes before and after.\n• Debug Logs hide more kinds of private keys.\n• Opening many titles no longer uses more and more memory, and episode scores next to the IMDb logo are always IMDb's.\n• Seek bar: uses less data, memory and battery, fills in pictures that failed, and all its settings are together in Settings > Enhanced (two switches that did nothing are gone).\n• Home: one bad connection can no longer spoil the page for the day, each profile has its own Home, and a \"Next in the series\" row shows the film after the one you finished. Discover can filter by how long you've got.\n• Player: a sleep timer (moon button), an offer to switch to a lighter source when a video keeps buffering, and less work for the phone while the controls are on screen.\n• Stream sorting rebuilt: titles like Trailer Park Boys and Step Up 3D show their streams again, foreign films and anime come in their original language first (there's a \"Dubs first\" switch), files your connection can't keep up with move down, and each stream says why it's there.\n\nInstall: sign it in Feather with the same certificate as your installed Nuvio and install it over the existing app (don't delete the old one).\n",
+          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-1.1.0-beta.10-168/Nuvio-IMDb-1.1.0-beta.10-168.ipa",
+          "size": 78195410,
+          "sha256": "919b196d9c233a696de99bf6ea3e76a5305f000da2f480fbd2d204f7fe2b906d",
+          "minOSVersion": "16.1"
+        },
+        {
           "version": "1.1.0-beta.9",
           "buildVersion": "167",
           "date": "2026-12-17T05:36:16Z",
@@ -107,16 +117,6 @@
           "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-0.6.13-156/Nuvio-IMDb-0.6.13-156.ipa",
           "size": 68810929,
           "sha256": "6486c6b0d4608d07b8b2c413bb74238b965ebf7c93364fb72bd2cd0ffd37fb9b",
-          "minOSVersion": "16.1"
-        },
-        {
-          "version": "0.6.12",
-          "buildVersion": "155",
-          "date": "2026-11-13T02:52:03Z",
-          "localizedDescription": "What's new in this build:\n• Updated to Nuvio Enhanced 0.6.12-beta (luqmanfadlli's newest release)\n\nInstall: sign it in Feather with the same certificate as your installed Nuvio and install it over the existing app (don't delete the old one).\n",
-          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-0.6.12-155/Nuvio-IMDb-0.6.12-155.ipa",
-          "size": 68716681,
-          "sha256": "793b768d0174901bdb0705d5899edd3e4659c6c5884e354b5984ea6972eb4a11",
           "minOSVersion": "16.1"
         }
       ],
