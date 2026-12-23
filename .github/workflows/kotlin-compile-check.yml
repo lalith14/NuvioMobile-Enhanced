@@ -41,15 +41,21 @@ jobs:
         run: ./gradlew :composeApp:compileAndroidMain -Pnuvio.android.distribution=full --stacktrace
 
       # The sorting written down as situations, the language choice and the ribbon's taps. Many of the older
-      # tests no longer fit the app and stop all of them from compiling, so this copy keeps only these four.
+      # tests no longer fit the app and stop all of them from compiling, so this copy keeps only the fork's own.
       - name: Keep the tests that are run
         run: >-
           find composeApp/src/commonTest composeApp/src/androidHostTest composeApp/src/androidFullHostTest -name "*.kt"
           ! -name "SmartSortingSituationsTest.kt" ! -name "ForkLanguageChoiceTest.kt"
-          ! -name "SeekPreviewTapsTest.kt" ! -name "OriginalAudioPreferenceTest.kt" -delete
+          ! -name "SeekPreviewTapsTest.kt" ! -name "OriginalAudioPreferenceTest.kt"
+          ! -name "InAppLoggerSecretsTest.kt" ! -name "ForkSharedRequestsTest.kt"
+          ! -name "ForkNothingNextTest.kt" ! -name "ForkWatchedTicksTest.kt"
+          ! -name "SeekPreviewKnownCopiesTest.kt" ! -name "ForkPlayerJobsTest.kt" -delete
 
       - name: Sorting situations
         run: >-
           ./gradlew :composeApp:testAndroidHostTest -Pnuvio.android.distribution=full --stacktrace
           --tests "*SmartSortingSituationsTest" --tests "*ForkLanguageChoiceTest" --tests "*SeekPreviewTapsTest"
           --tests "*OriginalAudioPreferenceTest"
+          --tests "*InAppLoggerSecretsTest" --tests "*ForkSharedRequestsTest"
+          --tests "*ForkNothingNextTest" --tests "*ForkWatchedTicksTest"
+          --tests "*SeekPreviewKnownCopiesTest" --tests "*ForkPlayerJobsTest"

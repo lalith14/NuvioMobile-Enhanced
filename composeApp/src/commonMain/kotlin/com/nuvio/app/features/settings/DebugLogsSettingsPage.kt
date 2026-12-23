@@ -34,6 +34,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import com.nuvio.app.core.logging.ForkCheck
+import com.nuvio.app.core.logging.ForkChecks
 import com.nuvio.app.core.logging.InAppLogLevel
 import com.nuvio.app.core.logging.InAppLogger
 import com.nuvio.app.core.ui.smooth.SmoothnessPlatform
@@ -134,7 +136,14 @@ private fun DebugLogsSection(isTablet: Boolean) {
                 isTablet = isTablet,
                 onClick = {
                     // Built only when tapped: joining 10,000 lines on every new log line would waste work.
-                    clipboardManager.setText(AnnotatedString(copiedEntries.joinToString(separator = "\n") { it.line }))
+                    val leftOut = (noLevels + noCategories).sorted()
+                    val note = "${copiedEntries.size} of ${logEntries.size} lines copied, " +
+                        if (leftOut.isEmpty()) "nothing left out" else "left out: ${leftOut.joinToString(", ")}"
+                    ForkChecks.works(ForkCheck.LogCopy, note)
+                    clipboardManager.setText(
+                        AnnotatedString(copiedEntries.joinToString(separator = "\n") { it.line } + "\n\n$note\n${ForkChecks.report()}"),
+                    )
+                    InAppLogger.info("Logs", note)
                 },
             )
             SettingsGroupDivider(isTablet = isTablet)

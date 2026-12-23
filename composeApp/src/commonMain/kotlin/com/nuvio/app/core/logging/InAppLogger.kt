@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlin.time.TimeSource
 
 private const val DEFAULT_MAX_LOG_LINES = 10_000
 private const val MAX_LOG_MESSAGE_CHARS = 2_000
@@ -135,9 +136,40 @@ object InAppLogger {
 
     fun hideSecrets(text: String): String {
         if (text.isEmpty()) return text
+        if (quickLookTrusted && !ForkSecretLook.mayHoldKey(text)) {
+            quickLooks++
+            // Fork (24 Dec): the first 30 and then every 100th line that's let through is checked the old way too.
+            if (quickLooks <= 30 || quickLooks % 100 == 0) return checkedTheOldWay(text)
+            return text
+        }
+        return hideWithPatterns(text)
+    }
+
+    internal fun hideWithPatterns(text: String): String {
         var out = text
         for ((pattern, replacement) in secretPatterns) out = pattern.replace(out, replacement)
         return out
+    }
+
+    @kotlin.concurrent.Volatile
+    private var quickLookTrusted = true
+    private var quickLooks = 0
+
+    private fun checkedTheOldWay(text: String): String {
+        val quick = TimeSource.Monotonic.markNow()
+        ForkSecretLook.mayHoldKey(text)
+        val quickUs = quick.elapsedNow().inWholeMicroseconds
+        val old = TimeSource.Monotonic.markNow()
+        val hidden = hideWithPatterns(text)
+        val oldUs = old.elapsedNow().inWholeMicroseconds
+        if (hidden == text) {
+            ForkChecks.works(ForkCheck.LogSpeed, "$quickUs us instead of $oldUs us for a line, $quickLooks lines so far, nothing missed")
+        } else {
+            // Never let a key through: from now on every line is searched the old way again.
+            quickLookTrusted = false
+            ForkChecks.wrong(ForkCheck.LogSpeed, "a line with a key was nearly let through (it was hidden); back to the slow way")
+        }
+        return hidden
     }
 
     // Lazy so it exists even if something logs while this object is still being set up.
