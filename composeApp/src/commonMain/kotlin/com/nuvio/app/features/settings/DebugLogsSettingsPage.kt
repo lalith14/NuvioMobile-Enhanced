@@ -26,16 +26,17 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.logging.InAppLogLevel
 import com.nuvio.app.core.logging.InAppLogger
+import com.nuvio.app.core.ui.smooth.SmoothnessPlatform
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.settings_advanced_debugging_clear_logs
 import nuvio.composeapp.generated.resources.settings_advanced_debugging_clear_logs_description
@@ -52,6 +53,8 @@ import nuvio.composeapp.generated.resources.settings_advanced_section_debugging
 import org.jetbrains.compose.resources.stringResource
 
 private const val ALL_FILTER_VALUE = "__all__"
+private const val LeftOutCategoriesKey = "fork_debug_logs_left_out_categories"
+private const val LeftOutLevelsKey = "fork_debug_logs_left_out_levels"
 private const val MAX_DISPLAYED_LOG_LINES = 2_000
 private const val MAX_DISPLAYED_LINE_CHARS = 300
 
@@ -67,26 +70,22 @@ internal fun LazyListScope.debugLogsSettingsContent(
 private fun DebugLogsSection(isTablet: Boolean) {
     val clipboardManager = LocalClipboardManager.current
     val logEntries by InAppLogger.entries.collectAsState()
-    var selectedCategory by rememberSaveable { mutableStateOf(ALL_FILTER_VALUE) }
-    var selectedLevel by rememberSaveable { mutableStateOf(ALL_FILTER_VALUE) }
+    // Fork (24 Dec): everything is on; a tap leaves a kind out ("everything except Debug"). Remembered.
+    var noCategories by remember { mutableStateOf(loadLeftOut(LeftOutCategoriesKey)) }
+    var noLevels by remember { mutableStateOf(loadLeftOut(LeftOutLevelsKey)) }
 
-    val categoryOptions = remember(logEntries, selectedCategory) {
-        buildList {
-            add(ALL_FILTER_VALUE)
-            addAll(logEntries.mapTo(HashSet()) { it.category }.sorted())
-            if (selectedCategory != ALL_FILTER_VALUE && selectedCategory !in this) {
-                add(selectedCategory)
-            }
-        }
+    val categoryOptions = remember(logEntries, noCategories) {
+        listOf(ALL_FILTER_VALUE) + (logEntries.mapTo(HashSet()) { it.category } + noCategories).sorted()
     }
     val levelOptions = buildList {
         add(ALL_FILTER_VALUE)
         addAll(InAppLogLevel.values().map { it.label })
     }
-    val filteredEntries = remember(logEntries, selectedCategory, selectedLevel) {
-        logEntries.filter { entry ->
-            (selectedCategory == ALL_FILTER_VALUE || entry.category == selectedCategory) &&
-                (selectedLevel == ALL_FILTER_VALUE || entry.level.label == selectedLevel)
+    val filteredEntries = remember(logEntries, noCategories, noLevels) {
+        if (noCategories.isEmpty() && noLevels.isEmpty()) {
+            logEntries
+        } else {
+            logEntries.filter { entry -> entry.category !in noCategories && entry.level.label !in noLevels }
         }
     }
     val displayedEntries = remember(filteredEntries) { filteredEntries.takeLast(MAX_DISPLAYED_LOG_LINES) }
@@ -111,11 +110,17 @@ private fun DebugLogsSection(isTablet: Boolean) {
         SettingsGroup(isTablet = isTablet) {
             DebugLogFilterPanel(
                 categoryOptions = categoryOptions,
-                selectedCategory = selectedCategory,
-                onCategorySelected = { selectedCategory = it },
+                leftOutCategories = noCategories,
+                onCategoryTapped = {
+                    noCategories = noCategories.afterTap(it)
+                    saveLeftOut(LeftOutCategoriesKey, noCategories)
+                },
                 levelOptions = levelOptions,
-                selectedLevel = selectedLevel,
-                onLevelSelected = { selectedLevel = it },
+                leftOutLevels = noLevels,
+                onLevelTapped = {
+                    noLevels = noLevels.afterTap(it)
+                    saveLeftOut(LeftOutLevelsKey, noLevels)
+                },
                 isTablet = isTablet,
             )
             SettingsGroupDivider(isTablet = isTablet)
@@ -157,11 +162,11 @@ private fun DebugLogsSection(isTablet: Boolean) {
 @Composable
 private fun DebugLogFilterPanel(
     categoryOptions: List<String>,
-    selectedCategory: String,
-    onCategorySelected: (String) -> Unit,
+    leftOutCategories: Set<String>,
+    onCategoryTapped: (String) -> Unit,
     levelOptions: List<String>,
-    selectedLevel: String,
-    onLevelSelected: (String) -> Unit,
+    leftOutLevels: Set<String>,
+    onLevelTapped: (String) -> Unit,
     isTablet: Boolean,
 ) {
     Column(
@@ -174,14 +179,19 @@ private fun DebugLogFilterPanel(
         DebugLogFilterRow(
             title = stringResource(Res.string.settings_advanced_debugging_filter_category),
             options = categoryOptions,
-            selectedOption = selectedCategory,
-            onSelected = onCategorySelected,
+            leftOut = leftOutCategories,
+            onTapped = onCategoryTapped,
         )
         DebugLogFilterRow(
             title = stringResource(Res.string.settings_advanced_debugging_filter_level),
             options = levelOptions,
-            selectedOption = selectedLevel,
-            onSelected = onLevelSelected,
+            leftOut = leftOutLevels,
+            onTapped = onLevelTapped,
+        )
+        Text(
+            text = "Tap one to leave it out of the list and the copy. All brings everything back.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -190,8 +200,8 @@ private fun DebugLogFilterPanel(
 private fun DebugLogFilterRow(
     title: String,
     options: List<String>,
-    selectedOption: String,
-    onSelected: (String) -> Unit,
+    leftOut: Set<String>,
+    onTapped: (String) -> Unit,
 ) {
     val horizontalScrollState = rememberScrollState()
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -210,8 +220,10 @@ private fun DebugLogFilterRow(
             options.forEach { option ->
                 DebugLogFilterChip(
                     label = option.toFilterLabel(),
-                    selected = option == selectedOption,
-                    onClick = { onSelected(option) },
+                    // "All" is lit while nothing is left out; the others while they are in.
+                    selected = if (option == ALL_FILTER_VALUE) leftOut.isEmpty() else option !in leftOut,
+                    struck = option in leftOut,
+                    onClick = { onTapped(option) },
                 )
             }
         }
@@ -222,6 +234,7 @@ private fun DebugLogFilterRow(
 private fun DebugLogFilterChip(
     label: String,
     selected: Boolean,
+    struck: Boolean,
     onClick: () -> Unit,
 ) {
     val colorScheme = MaterialTheme.colorScheme
@@ -240,6 +253,7 @@ private fun DebugLogFilterChip(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
             style = MaterialTheme.typography.labelMedium,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            textDecoration = if (struck) TextDecoration.LineThrough else null,
         )
     }
 }
@@ -310,3 +324,17 @@ private fun String.toFilterLabel(): String =
     } else {
         this
     }
+
+/** A tap leaves a kind out or takes it back in; "All" brings everything back. */
+private fun Set<String>.afterTap(option: String): Set<String> = when (option) {
+    ALL_FILTER_VALUE -> emptySet()
+    in this -> this - option
+    else -> this + option
+}
+
+private fun loadLeftOut(key: String): Set<String> =
+    runCatching { SmoothnessPlatform.loadString(key) }.getOrNull().orEmpty().split('\n').filterTo(LinkedHashSet()) { it.isNotBlank() }
+
+private fun saveLeftOut(key: String, kinds: Set<String>) {
+    runCatching { SmoothnessPlatform.saveString(key, kinds.joinToString("\n")) }
+}
