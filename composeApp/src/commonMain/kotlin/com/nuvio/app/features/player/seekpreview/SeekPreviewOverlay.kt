@@ -56,6 +56,7 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.time.TimeSource
 
 private const val DefaultAspectRatio = 16f / 9f
 
@@ -134,6 +135,7 @@ internal fun SeekPreviewOverlay(
 /** What the drawing remembers between frames. */
 private class RibbonPictures {
     val motion = SeekPreviewRibbonMotion()
+    val taps = SeekPreviewTaps()
     val clip = Path()
     var shown: SeekPreviewFrame? = null
     var before: ImageBitmap? = null
@@ -239,17 +241,29 @@ private fun SeekPreviewPictures(
             val centre = (position / 1000f / step).roundToInt() * step
             val (before, after) = scenes.inSight(position, durationMs)
             val places = (-before..after).map { centre + it * step }.filter { it >= 0 && it * 1000L <= durationMs }
-            InAppLogger.debug(
+            InAppLogger.info(
                 "Player/SeekPreview",
                 "ribbon opened at ${centre}s: a scene every $step s, ${places.count { controller.hasSaved(it) }} of ${places.size} " +
                     "in sight ready, ${controller.savedCount} saved in all",
             )
         } else if (pictures.frames > 0) {
-            InAppLogger.debug(
+            InAppLogger.info(
                 "Player/SeekPreview",
                 "ribbon closed: ${pictures.frames} frames drawn over ${pictures.movingNs / 1_000_000L} ms of movement, " +
-                    "${pictures.slowFrames} slow (over 25 ms)",
+                    "${pictures.slowFrames} slow (over 25 ms), ${pictures.taps.count} taps",
             )
+        }
+    }
+
+    // Fork (24 Dec): a light tap as each scene passes the finger.
+    LaunchedEffect(controller, opened) {
+        if (!opened) return@LaunchedEffect
+        val clock = TimeSource.Monotonic.markNow()
+        pictures.taps.start(filmTarget())
+        snapshotFlow { filmTarget() }.collect { film ->
+            if (pictures.taps.moved(film, clock.elapsedNow().inWholeMilliseconds)) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
         }
     }
 

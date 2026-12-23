@@ -181,7 +181,7 @@ internal fun rememberSeekPreviewFilmstripGesture(
                             pull.move(change.position.x / dpPx, change.position.y / dpPx)
                         }
                         if (pull.tookOver && atMs >= 0L) {
-                            InAppLogger.debug("Player/SeekPreview", "slid up and let go at ${atMs / 1000L}s (ribbon ${if (pull.isOpen) "open" else "closed"})")
+                            InAppLogger.info("Player/SeekPreview", "slid up and let go at ${atMs / 1000L}s (ribbon ${if (pull.isOpen) "open" else "closed"})")
                             finish(atMs)
                         }
                     } finally {

@@ -119,6 +119,44 @@ internal class SeekPreviewRibbonMotion {
 }
 
 /**
+ * Fork (24 Dec): when the ribbon taps: once for each scene that passes the finger, but not while it flies by, and
+ * not again and again when the finger rests between two scenes.
+ */
+internal class SeekPreviewTaps {
+    private var scene = Int.MIN_VALUE
+    private var lastMs = 0L
+
+    /** Taps since the ribbon opened, for the log. */
+    var count = 0
+        private set
+
+    fun start(film: Float) {
+        scene = film.roundToInt()
+        lastMs = 0L
+        count = 0
+    }
+
+    /** [film] is the finger's place in scenes. True: tap now. */
+    fun moved(film: Float, nowMs: Long): Boolean {
+        if (abs(film - scene) < PassedAt) return false
+        val next = film.roundToInt()
+        val calm = abs(next - scene) == 1 && nowMs - lastMs >= FastMs
+        scene = next
+        lastMs = nowMs
+        if (calm) count++
+        return calm
+    }
+
+    private companion object {
+        /** A little past the middle between two scenes. */
+        const val PassedAt = 0.6f
+
+        /** Scenes that follow each other faster than this (about 14 a second) don't tap. */
+        const val FastMs = 70L
+    }
+}
+
+/**
  * Fork (23 Dec): the scenes of the ribbon: one every [stepS] seconds, so that the finger moves about
  * [FingerPerScene] from one to the next whatever the film's length (with a scene every 10 s the ribbon of a
  * two-hour film ran some 70 times as fast as the finger). [across] of them fit beside each other on the bar.
