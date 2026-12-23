@@ -1,5 +1,7 @@
 package com.nuvio.app.features.streams
 
+import com.nuvio.app.core.logging.ForkCheck
+import com.nuvio.app.core.logging.ForkChecks
 import com.nuvio.app.core.logging.InAppLogger
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -641,11 +643,15 @@ internal object SmartStreamRanking {
             // Repeats aren't streams of their own: "280 of 341" looked like they were still there.
             total -= ordered.size - unique.size
             // "Best match" is the card that's shown for that file.
+            val bestIsListed = best?.let { pick -> ordered.any { it.stream == pick.stream } } ?: false
             best = best?.let { pick ->
                 joined.firstOrNull { card -> card.holds(pick.stream) }
                     ?.let { SmartPick(it.shown.stream, it.shown.info, reasons(it.shown.info, device, target)) } ?: pick
             }
-            if (!allState.isAnyLoading) logSort(unique, target, device, runtime, ordered.size - unique.size)
+            if (!allState.isAnyLoading) {
+                logSort(unique, target, device, runtime, ordered.size - unique.size)
+                checkSort(unique, best, bestIsListed, target, settings)
+            }
             notes = unique.associate { it.stream to notes(it, target, device, runtime) }
             unique.map { it.stream }
         }
@@ -659,6 +665,44 @@ internal object SmartStreamRanking {
             emptyBecauseOfFilters = total > 0 && shown == 0,
             notes = notes,
         )
+    }
+
+    /** Fork (24 Dec): the check list's lines about the list: its first card, the highlighted card and the language. */
+    private fun checkSort(
+        cards: List<SmartRankedStream>,
+        best: SmartPick?,
+        bestIsListed: Boolean,
+        target: SmartTarget,
+        settings: SmartStreamSettings,
+    ) {
+        val first = cards.firstOrNull() ?: return
+        fun name(info: SmartStreamInfo) = info.summary("ready").ifBlank { "a file without details" }
+        if (settings.sortMode == SmartSortMode.BEST_MATCH) {
+            if (first.info.isLowQuality && cards.any { !it.info.isLowQuality }) {
+                ForkChecks.wrong(ForkCheck.Sorting, "a junk file is first of ${cards.size}: ${name(first.info)} (${first.info.junkReason})")
+            } else {
+                ForkChecks.works(ForkCheck.Sorting, "first of ${cards.size}: ${name(first.info)}, ${first.score.roundToInt()} points")
+            }
+        }
+        if (best != null) {
+            val at = cards.indexOfFirst { it.stream == best.stream }
+            when {
+                at >= 0 -> ForkChecks.works(ForkCheck.Highlight, "card ${at + 1} of ${cards.size}")
+                bestIsListed -> ForkChecks.wrong(ForkCheck.Highlight, "no card is highlighted though the best file is in the list: ${name(best.info)}")
+                else -> ForkChecks.look(ForkCheck.Highlight, "the best file is hidden by a filter, a search or the chosen addon")
+            }
+        }
+        if (settings.sortMode == SmartSortMode.BEST_MATCH) {
+            val wanted = ForkLanguageChoice.audioOrder(target.anime, target.originalLanguage, target.languages, settings).firstOrNull()
+            val codes = first.info.languages.codes
+            val note = "${ForkLanguageChoice.name(target.anime, target.dubsFirst, target.animeDub)} (wants ${wanted ?: "nothing special"}), " +
+                "the first file has ${codes.joinToString("+").ifEmpty { "no language written" }}"
+            if (wanted == null || codes.isEmpty() || wanted in codes || first.info.languages.multiAudio) {
+                ForkChecks.works(ForkCheck.LanguageList, note)
+            } else {
+                ForkChecks.look(ForkCheck.LanguageList, "$note; right only if there's no good file with it")
+            }
+        }
     }
 
     private var lastSortLog: String? = null

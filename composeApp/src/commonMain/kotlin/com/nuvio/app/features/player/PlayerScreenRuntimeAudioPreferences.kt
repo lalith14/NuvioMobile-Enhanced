@@ -1,5 +1,7 @@
 package com.nuvio.app.features.player
 
+import com.nuvio.app.core.logging.ForkCheck
+import com.nuvio.app.core.logging.ForkChecks
 import com.nuvio.app.core.logging.InAppLogger
 import com.nuvio.app.features.streams.ForkLanguageChoice
 import com.nuvio.app.features.streams.SmartLanguageReader
@@ -81,6 +83,37 @@ private fun PlayerScreenRuntime.logAudioOrder(targets: List<String>) {
                 ""
             }) + "made in ${original ?: "unknown"}), ${audioTracks.size} sound tracks so far",
     )
+}
+
+/**
+ * Fork (24 Dec): which sound track really plays, against what the language choice asked for: a line in the log when
+ * it changes, and the check list. Looked at every 5 s while a film plays.
+ */
+internal class ForkSoundCheck {
+    private var said: String? = null
+    private var doubt: String? = null
+
+    fun look(track: AudioTrack?, tracks: List<AudioTrack>, targets: List<String>, byHand: Boolean) {
+        if (track == null || tracks.isEmpty()) return
+        val name = "${track.label} (${track.language ?: "language not named"})"
+        val wanted = targets.firstOrNull { target -> tracks.any { audioTrackMatchesLanguage(it, target) } }
+        val text = "playing sound \"$name\", 1 of ${tracks.size}; asked for ${targets.joinToString(", ").ifEmpty { "nothing special" }}"
+        val right = byHand || wanted == null || audioTrackMatchesLanguage(track, wanted)
+        // The player may still be changing over: only wrong when it's still so the next time.
+        if (!right && doubt != text) {
+            doubt = text
+            return
+        }
+        if (said == text) return
+        said = text
+        InAppLogger.info("Player/Audio", text + if (byHand) " (picked by hand for this title: that wins)" else "")
+        when {
+            byHand -> ForkChecks.look(ForkCheck.LanguageSound, "$name was picked by hand for this title, which wins over the button")
+            wanted == null -> ForkChecks.works(ForkCheck.LanguageSound, "$name; the file has none of the languages asked for (${targets.joinToString(", ")})")
+            right -> ForkChecks.works(ForkCheck.LanguageSound, "$name plays, $wanted was asked for")
+            else -> ForkChecks.wrong(ForkCheck.LanguageSound, "$name plays, but $wanted was asked for and is in the file")
+        }
+    }
 }
 
 internal fun PlayerScreenRuntime.restorePersistedAudioPreference(preference: PersistedPlayerTrackPreference) {

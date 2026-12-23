@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -62,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.build.AppFeaturePolicy
+import com.nuvio.app.core.ui.Menu
 import com.nuvio.app.core.ui.NuvioModalBottomSheet
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.core.ui.dismissNuvioBottomSheet
@@ -69,6 +71,7 @@ import com.nuvio.app.core.ui.backdropControlColor
 import com.nuvio.app.core.ui.glass.ambientLiquidGlass
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.features.downloads.DownloadNetworkGuard
+import com.nuvio.app.features.player.languageLabelForCode
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
@@ -78,7 +81,21 @@ internal data class SmartStreamsState(
     val result: SmartStreamsResult?,
     val settings: SmartStreamSettings,
     val device: SmartDeviceProfile,
+    /** Fork (24 Dec): the language button; null when both choices would give the same list and sound. */
+    val language: ForkLanguageButton? = null,
 )
+
+/** Fork (24 Dec): what the language button offers for this title: codes of the original and of your first language. */
+internal data class ForkLanguageButton(val anime: Boolean, val original: String?, val mine: String?)
+
+/** The button for the title that's open, or null when it was made in one of your languages (or that isn't known). */
+private fun forkLanguageButton(): ForkLanguageButton? {
+    val original = SmartTitleLanguage.current()
+    val mine = runCatching { SmartLanguageReader.preferredLanguages(original) }.getOrDefault(emptyList())
+    if (SmartTitleLanguage.isAnime()) return ForkLanguageButton(anime = true, original = original ?: "ja", mine = "en")
+    if (original == null || mine.isEmpty() || mine.any { ForkLanguageChoice.sameLanguage(it, original) }) return null
+    return ForkLanguageButton(anime = false, original = original, mine = mine.first())
+}
 
 private const val SmartStreamsLoadingDebounceMs = 150L
 
@@ -117,7 +134,9 @@ internal fun rememberSmartStreams(
         }
     }
     val result = computed?.takeIf { it.first == listState.selectedFilter }?.second
-    return SmartStreamsState(result, settings, device)
+    // The title's details can arrive with the list: looked at again then.
+    val language = remember(titleInfo, computed) { forkLanguageButton() }
+    return SmartStreamsState(result, settings, device, language)
 }
 
 private fun updateFilters(transform: (SmartStreamFilters) -> SmartStreamFilters) {
@@ -137,6 +156,7 @@ internal fun SmartStreamControls(
     var showSort by remember { mutableStateOf(false) }
     var showFilters by remember { mutableStateOf(false) }
     var showBest by remember { mutableStateOf(false) }
+    val language = state.language
     val result = state.result
     val best = result?.best
     val filters = state.settings.filters
@@ -206,8 +226,13 @@ internal fun SmartStreamControls(
                     )
                 },
                 onClick = { showSort = true },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(if (language != null) 1.35f else 1f),
+                tight = language != null,
             )
+            // Fork (24 Dec): which language comes first, in this list and in the player.
+            if (language != null) {
+                LanguageMenuButton(language = language, settings = state.settings, modifier = Modifier.weight(1.45f))
+            }
             SmartBarButton(
                 icon = { Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 label = stringResource(Res.string.smart_streams_filters),
@@ -234,6 +259,7 @@ internal fun SmartStreamControls(
                 },
                 onClick = { showFilters = true },
                 modifier = Modifier.weight(1f),
+                tight = language != null,
             )
         }
 
@@ -337,6 +363,8 @@ private fun SmartBarButton(
     trailing: (@Composable () -> Unit)?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Three buttons in the row: less room beside the words. */
+    tight: Boolean = false,
 ) {
     val colors = MaterialTheme.nuvio.colors
     val shape = RoundedCornerShape(16.dp)
@@ -354,9 +382,9 @@ private fun SmartBarButton(
             )
             .then(if (highlighted) Modifier.border(1.dp, colors.accent.copy(alpha = 0.55f), shape) else Modifier)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = if (tight) 6.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.spacedBy(if (tight) 5.dp else 8.dp, Alignment.CenterHorizontally),
     ) {
         Box(contentAlignment = Alignment.Center) {
             androidx.compose.runtime.CompositionLocalProvider(
@@ -369,6 +397,7 @@ private fun SmartBarButton(
             color = colors.textPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
         )
         trailing?.invoke()
     }
@@ -651,10 +680,6 @@ private fun SmartSortSheet(state: SmartStreamsState, onDismiss: () -> Unit) {
     SmartSheet(onDismiss = onDismiss) { close ->
         SheetTitle(stringResource(Res.string.smart_streams_sort_title))
         GroupCard {
-            // Fork (24 Dec): anime asks Original or English dub; everything else Original or My language.
-            LanguageChoiceRow(state.settings, anime = remember { SmartTitleLanguage.isAnime() }, title = "Language")
-        }
-        GroupCard {
             SmartSortMode.entries.forEachIndexed { index, mode ->
                 if (index > 0) GroupDivider()
                 val isSelected = mode == state.settings.sortMode
@@ -705,26 +730,86 @@ private fun SmartSortSheet(state: SmartStreamsState, onDismiss: () -> Unit) {
 }
 
 /**
- * Fork (24 Dec): which language comes first, in the list and in the player. Films and series have their own
- * choice and anime has its own; both are remembered.
+ * Fork (24 Dec, the owner's choice from the mock-up): between "Best match" and "Filters". It says the choice; a tap
+ * opens the two there are. Films and series: Original or My language. Anime: Original or English dub. Each is
+ * remembered by itself. The only place for it (not in the sort menu, not in Settings).
  */
 @Composable
-private fun LanguageChoiceRow(settings: SmartStreamSettings, anime: Boolean, title: String) {
-    SettingSegmentRow(title = title) {
-        Segmented(
-            options = listOf(false, true),
-            selected = if (anime) settings.animeDub else settings.dubsFirst,
-            label = { second -> if (!second) "Original" else if (anime) "English dub" else "My language" },
-            onSelect = { second ->
-                SmartStreamSettingsRepository.update { if (anime) it.copy(animeDub = second) else it.copy(dubsFirst = second) }
-                com.nuvio.app.core.logging.InAppLogger.info(
-                    "Streams/Sort",
-                    "language for ${if (anime) "anime" else "films and series"} set to " +
-                        ForkLanguageChoice.name(anime, dubsFirst = second, animeDub = second),
-                )
-            },
-            modifier = Modifier.width(196.dp),
+private fun LanguageMenuButton(language: ForkLanguageButton, settings: SmartStreamSettings, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.nuvio.colors
+    var open by remember { mutableStateOf(false) }
+    val anime = language.anime
+    val second = if (anime) settings.animeDub else settings.dubsFirst
+    val secondName = if (anime) "English dub" else "My language"
+    fun choose(value: Boolean) {
+        open = false
+        if (value == second) return
+        SmartStreamSettingsRepository.update { if (anime) it.copy(animeDub = value) else it.copy(dubsFirst = value) }
+        com.nuvio.app.core.logging.InAppLogger.info(
+            "Streams/Sort",
+            "language for ${if (anime) "anime" else "films and series"} set to " +
+                ForkLanguageChoice.name(anime, dubsFirst = value, animeDub = value),
         )
+    }
+    Box(modifier = modifier) {
+        SmartBarButton(
+            icon = { Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            label = if (second) secondName else "Original",
+            highlighted = open,
+            trailing = {
+                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(18.dp))
+            },
+            onClick = { open = true },
+            modifier = Modifier.fillMaxWidth(),
+            tight = true,
+        )
+        Menu(expanded = open, onDismissRequest = { open = false }) {
+            LanguageMenuItem(
+                name = "Original",
+                detail = language.original?.let { languageLabelForCode(it) },
+                selected = !second,
+                onClick = { choose(false) },
+            )
+            LanguageMenuItem(
+                name = secondName,
+                // "English dub" says it already.
+                detail = if (anime) null else language.mine?.let { languageLabelForCode(it) },
+                selected = second,
+                onClick = { choose(true) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun LanguageMenuItem(name: String, detail: String?, selected: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.nuvio.colors
+    Row(
+        modifier = Modifier
+            .width(232.dp)
+            .padding(horizontal = 8.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) colors.accent.copy(alpha = 0.12f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = name,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.textPrimary,
+                maxLines = 1,
+            )
+            if (detail != null) {
+                Text(text = detail, style = MaterialTheme.typography.bodySmall, color = colors.textMuted, maxLines = 1)
+            }
+        }
+        if (selected) {
+            Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
+        }
     }
 }
 
@@ -890,10 +975,6 @@ internal fun SmartStreamPreferencesSheet(onDismiss: () -> Unit) {
                     modifier = Modifier.width(180.dp),
                 )
             }
-            GroupDivider()
-            LanguageChoiceRow(settings, anime = false, title = "Films and series")
-            GroupDivider()
-            LanguageChoiceRow(settings, anime = true, title = "Anime")
             GroupDivider()
             SwitchRow(
                 title = stringResource(Res.string.smart_streams_remember),
