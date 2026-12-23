@@ -399,6 +399,13 @@ internal object SeekPreviewCopies {
         match
     }
 
+    private suspend fun pictureAt(source: SeekPreviewFrameSource, atMs: Long, widthPx: Int): DoubleArray? {
+        val jpeg = runCatching {
+            source.exactFrameJpeg(atMs.coerceAtLeast(0L), widthPx) ?: source.frameJpeg(atMs.coerceAtLeast(0L), widthPx)
+        }.getOrNull() ?: return null
+        return signature(jpeg)
+    }
+
     /**
      * Fork: does [source] show the same scenes as the playing file? The quick check: tries the difference it had last
      * time, no time difference and the whole length difference (3 matching moments, stopping as soon as they're found).
