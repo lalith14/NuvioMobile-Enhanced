@@ -1,0 +1,105 @@
+version: 2.1
+
+# Fork: an iPhone build on CircleCI's free Mac (28 GB of memory; GitHub's has 7 GB and spends most of a two-hour
+# build moving memory to disk). It never starts by itself: a push starts nothing and costs nothing. To start it:
+# Trigger Pipeline, with the parameter "build" set to "release" or "debug".
+# The free plan has 150 of these minutes a month and stops a build after one hour.
+# No keys here: the app is built without private settings, the same as on GitHub.
+parameters:
+  build:
+    type: enum
+    enum: [none, debug, release]
+    default: none
+  # The compiler steps GitHub's Mac has no memory for ("skip-both" there).
+  optimisation:
+    type: enum
+    enum: [full, as-on-github]
+    default: full
+
+jobs:
+  build-ipa:
+    macos:
+      xcode: "27.1"
+    resource_class: m4pro.medium
+    environment:
+      GRADLE_OPTS: -Dfile.encoding=UTF-8
+      NUVIO_KOTLIN_NATIVE_JVMARGS: -Xmx14g -XX:+UseG1GC
+      KOTLIN_DAEMON_JVMARGS: -Xmx4g
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - checkout
+      - run:
+          name: Set up Java 17
+          command: |
+            java_home="$(/usr/libexec/java_home -v 17 -F 2>/dev/null || true)"
+            if [[ -z "${java_home}" ]]; then
+              brew install openjdk@17
+              java_home="$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home"
+            fi
+            echo "export JAVA_HOME='${java_home}'" >> "${BASH_ENV}"
+            echo "export PATH='${java_home}/bin':\"\${PATH}\"" >> "${BASH_ENV}"
+            "${java_home}/bin/java" -version
+      - run:
+          name: Check the Mac
+          command: |
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-version
+            echo "memory: $(( $(sysctl -n hw.memsize) / 1073741824 )) GB, cores: $(sysctl -n hw.ncpu)"
+            df -h /
+      - run:
+          name: Settings
+          command: |
+            # Public values: Nuvio's own account server and its publishable key (also in the official app).
+            {
+              echo "CONTRIBUTIONS_URL=https://api.github.com/repos/luqmanfadlli/NuvioMobile-Enhanced/contributors?per_page=100"
+              echo "NUVIO_SUPABASE_URL=https://api.nuvio.tv"
+              echo "NUVIO_SUPABASE_ANON_KEY=sb_publishable_1Clq8rlTVACkdcZuqr6_AD__xUUC_EN"
+            } > local.properties
+            mkdir -p "${HOME}/.gradle"
+            {
+              echo "org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8 -XX:MaxMetaspaceSize=1g -XX:+UseG1GC"
+              echo "kotlin.daemon.jvmargs=-Xmx4g"
+              echo "kotlin.native.jvmArgs=${NUVIO_KOTLIN_NATIVE_JVMARGS}"
+              echo "kotlin.native.disableCompilerDaemon=true"
+              if [[ "<< pipeline.parameters.optimisation >>" == "as-on-github" ]]; then
+                echo "nuvio.ios.releaseDisablePhases=DevirtualizationAnalysis,Devirtualization,RemoveRedundantCallsToStaticInitializersPhase"
+              fi
+            } >> "${HOME}/.gradle/gradle.properties"
+            cat "${HOME}/.gradle/gradle.properties"
+      - run:
+          name: Prepare iOS dependencies
+          command: ./scripts/prepare-ios-dependencies.sh
+      - run:
+          name: Build the IPA (<< pipeline.parameters.build >>)
+          no_output_timeout: 58m
+          command: |
+            case "<< pipeline.parameters.build >>" in
+              release) export IOS_CONFIGURATION=Release ;;
+              debug) export IOS_CONFIGURATION=Debug ;;
+              *) echo "Nothing to build." >&2; exit 1 ;;
+            esac
+            (
+              while sleep 60; do
+                echo "[$(date -u +%H:%M:%S)] $(sysctl -n vm.swapusage); $(ps -Ao %cpu,rss,comm -r | sed -n 2p)"
+              done
+            ) &
+            monitor_pid=$!
+            trap 'kill "${monitor_pid}" 2>/dev/null || true' EXIT
+            ./scripts/build-ios-ipa.sh
+      - run:
+          name: What was built
+          command: |
+            ls -lh build/ios-ipa
+            shasum -a 256 build/ios-ipa/*.ipa
+            echo "commit ${CIRCLE_SHA1}"
+      - store_artifacts:
+          path: build/ios-ipa
+          destination: ipa
+
+workflows:
+  iphone-build:
+    when:
+      not:
+        equal: [none, << pipeline.parameters.build >>]
+    jobs:
+      - build-ipa
