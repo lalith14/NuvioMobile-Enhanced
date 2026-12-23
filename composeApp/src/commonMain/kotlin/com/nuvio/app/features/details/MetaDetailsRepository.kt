@@ -1,6 +1,8 @@
 package com.nuvio.app.features.details
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.core.logging.ForkCheck
+import com.nuvio.app.core.logging.ForkChecks
 import com.nuvio.app.core.logging.InAppLogger
 import com.nuvio.app.core.network.NetworkStatusRepository
 import com.nuvio.app.features.addons.AddonManifest
@@ -292,6 +294,15 @@ object MetaDetailsRepository {
         _uiState.value = MetaDetailsUiState()
     }
 
+    private val sharedFetches = ForkSharedRequests<MetaDetails?>(CoroutineScope(SupervisorJob() + Dispatchers.Default))
+    private var sharedFetchCount = 0
+
+    private fun noteSharedFetch(requestKey: String) {
+        sharedFetchCount++
+        ForkChecks.works(ForkCheck.SharedDetails, "$sharedFetchCount downloads saved so far, last $requestKey")
+        InAppLogger.info("Metadata/MetaDetailsRepository", "already being fetched: waiting for that one ($requestKey, $sharedFetchCount saved so far)")
+    }
+
     suspend fun fetch(
         type: String,
         id: String,
@@ -309,16 +320,20 @@ object MetaDetailsRepository {
                 ?.also { if (cacheResult) cachedMetaByRequestKey[requestKey] = CachedMetaEntry(baseMeta = it) }
         }
 
-        val metaLookupId = resolveMetaLookupId(itemId = id, itemType = type)
-        val manifests = findReadyMetaManifests(type = type, id = metaLookupId)
+        // Fork (24 Dec): while the same title is being fetched, wait for that one.
+        val fetched = sharedFetches.get(requestKey, onShared = { noteSharedFetch(requestKey) }) {
+            val metaLookupId = resolveMetaLookupId(itemId = id, itemType = type)
+            val manifests = findReadyMetaManifests(type = type, id = metaLookupId)
 
-        val meta = resolveMetaFromManifests(type, manifests) { manifest ->
-            withTimeoutOrNull(FETCH_TIMEOUT_MS) {
-                tryFetchMeta(manifest, type, metaLookupId, includeMdbList = false)
+            val meta = resolveMetaFromManifests(type, manifests) { manifest ->
+                withTimeoutOrNull(FETCH_TIMEOUT_MS) {
+                    tryFetchMeta(manifest, type, metaLookupId, includeMdbList = false)
+                }
             }
+            meta ?: tryFetchTmdbFallbackMeta(type = type, id = id)
         }
 
-        return (meta ?: tryFetchTmdbFallbackMeta(type = type, id = id))?.also { result ->
+        return fetched?.also { result ->
             if (cacheResult) {
                 cachedMetaByRequestKey[requestKey] = CachedMetaEntry(baseMeta = result)
             }

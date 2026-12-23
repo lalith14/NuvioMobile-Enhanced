@@ -2651,6 +2651,7 @@ private fun AppRoute?.drawsUnderVerticalBar(selectedTab: AppScreenTab): Boolean 
 private fun ForkPageOpener(navController: NuvioNavigator, owner: String) {
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val onScreen = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    com.nuvio.app.core.logging.WatchBrowsingPower(page = owner, onScreen = onScreen)
     SideEffect {
         val home = com.nuvio.app.features.home.ForkHome
         if (onScreen || home.openRoute == null) {

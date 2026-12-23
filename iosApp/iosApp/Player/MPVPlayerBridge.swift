@@ -289,7 +289,7 @@ final class MPVPlayerBridgeImpl: NSObject, NuvioPlayerBridge {
     private static var mainThreadPort: mach_port_t = 0
 
     /// Fork (11 Dec): processor seconds used so far, added up per thread name ("mpv/vo", "main (screen)", ...).
-    private static func threadCpuByName() -> [String: Double] {
+    fileprivate static func threadCpuByName() -> [String: Double] {
         if Thread.isMainThread { mainThreadPort = pthread_mach_thread_np(pthread_self()) }
         var result: [String: Double] = [:]
         var threadList: thread_act_array_t?
@@ -333,7 +333,42 @@ final class MPVPlayerBridgeImpl: NSObject, NuvioPlayerBridge {
         return result
     }
 
-    private static func processCpuSeconds() -> Double {
+    /// Fork: the phone's own state for the energy lines: heat, battery, brightness, screen recording.
+    fileprivate static func phoneState() -> [String] {
+        var parts: [String] = []
+        let heat: String
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: heat = "normal"
+        case .fair: heat = "warm"
+        case .serious: heat = "hot"
+        case .critical: heat = "very hot"
+        @unknown default: heat = "unknown"
+        }
+        parts.append("iOS heat level: \(heat)")
+        if ProcessInfo.processInfo.isLowPowerModeEnabled { parts.append("Low Power Mode on") }
+        if Thread.isMainThread {
+            let device = UIDevice.current
+            if !device.isBatteryMonitoringEnabled { device.isBatteryMonitoringEnabled = true }
+            let level = device.batteryLevel >= 0 ? "\(Int(device.batteryLevel * 100))%" : "?"
+            let state: String
+            switch device.batteryState {
+            case .charging: state = "charging (adds heat)"
+            case .full: state = "plugged in, full"
+            default: state = "on battery"
+            }
+            parts.append("battery \(level), \(state)")
+            parts.append("screen brightness \(Int(UIScreen.main.brightness * 100))%")
+            // Fork (11 Dec): HDR makes the screen itself brighter than normal (more power, more heat).
+            let boost = UIScreen.main.currentEDRHeadroom
+            parts.append(boost > 1.05
+                ? String(format: "HDR headroom available %.1fx (how much brighter HDR highlights could go, not what this video uses)", Double(boost))
+                : "no HDR headroom (screen at its brightest)")
+            if UIScreen.main.isCaptured { parts.append("screen recording or mirroring ON (adds heat)") }
+        }
+        return parts
+    }
+
+    fileprivate static func processCpuSeconds() -> Double {
         var usage = rusage()
         getrusage(RUSAGE_SELF, &usage)
         return Double(usage.ru_utime.tv_sec) + Double(usage.ru_utime.tv_usec) / 1_000_000 +
@@ -342,6 +377,9 @@ final class MPVPlayerBridgeImpl: NSObject, NuvioPlayerBridge {
 
     /// Fork (22 Dec): reads the player's part of the energy line in the background; ready a moment later.
     func refreshDiagnostics() { playerVC?.refreshPlayerDiagnostics() }
+
+    /// Fork (24 Dec): the info window is open: read the video's details every second, not every 15 s.
+    func wantVideoDetails(wanted: Bool) { playerVC?.videoDetailsWanted(wanted) }
 
     func diagnosticsLine() -> String {
         var parts: [String] = []
@@ -377,35 +415,7 @@ final class MPVPlayerBridgeImpl: NSObject, NuvioPlayerBridge {
             // line never makes the screen wait for the player.
             parts.append(vc.lastPlayerDiagnostics)
         }
-        let heat: String
-        switch ProcessInfo.processInfo.thermalState {
-        case .nominal: heat = "normal"
-        case .fair: heat = "warm"
-        case .serious: heat = "hot"
-        case .critical: heat = "very hot"
-        @unknown default: heat = "unknown"
-        }
-        parts.append("iOS heat level: \(heat)")
-        if ProcessInfo.processInfo.isLowPowerModeEnabled { parts.append("Low Power Mode on") }
-        if Thread.isMainThread {
-            let device = UIDevice.current
-            if !device.isBatteryMonitoringEnabled { device.isBatteryMonitoringEnabled = true }
-            let level = device.batteryLevel >= 0 ? "\(Int(device.batteryLevel * 100))%" : "?"
-            let state: String
-            switch device.batteryState {
-            case .charging: state = "charging (adds heat)"
-            case .full: state = "plugged in, full"
-            default: state = "on battery"
-            }
-            parts.append("battery \(level), \(state)")
-            parts.append("screen brightness \(Int(UIScreen.main.brightness * 100))%")
-            // Fork (11 Dec): HDR makes the screen itself brighter than normal (more power, more heat).
-            let boost = UIScreen.main.currentEDRHeadroom
-            parts.append(boost > 1.05
-                ? String(format: "HDR headroom available %.1fx (how much brighter HDR highlights could go, not what this video uses)", Double(boost))
-                : "no HDR headroom (screen at its brightest)")
-            if UIScreen.main.isCaptured { parts.append("screen recording or mirroring ON (adds heat)") }
-        }
+        parts.append(contentsOf: Self.phoneState())
         return parts.joined(separator: ", ")
     }
     func getBufferedMs() -> Int64 { return playerVC?.bufferedMs ?? 0 }
@@ -593,7 +603,14 @@ final class MPVPlayerViewController: UIViewController {
     private var positionSampleTime: CFTimeInterval = 0
     private var positionSampleRate: Double = 0
 
+    // Fork (24 Dec): only the info window shows these details (codec, bitrate): every second while it's open and in
+    // a video's first 20 s, else every 15 s (some 30 questions to the player each time, for the whole film).
     private static let mediaInfoRefreshInterval: CFTimeInterval = 1.0
+    private static let mediaInfoIdleInterval: CFTimeInterval = 15.0
+    private static let mediaInfoQuickStart: CFTimeInterval = 20.0
+    private var mediaInfoQuickUntil: CFTimeInterval = 0
+    private var mediaInfoWanted = false
+    private var mediaInfoReads = 0
     private let mediaInfoLock = NSLock()
     private var cachedMediaInfoJson = "{}"
     private var cachedVideoWidth = 0
@@ -708,9 +725,11 @@ final class MPVPlayerViewController: UIViewController {
     private(set) var lastPlayerDiagnostics = "player details not read yet"
 
     func refreshPlayerDiagnostics() {
+        let pictureInPicture = pictureInPictureController?.takeJobCounts() ?? (told: 0, frames: 0)
         withMpvOnQueue { [weak self] _ in
             guard let self else { return }
-            let line = self.decodingDiagnostics() + ", " + self.gpuPassesNote()
+            let line = self.decodingDiagnostics() + ", " + self.gpuPassesNote() + ", " +
+                self.forkJobsNote(told: pictureInPicture.told, frames: pictureInPicture.frames)
             DispatchQueue.main.async { [weak self] in self?.lastPlayerDiagnostics = line }
         }
     }
@@ -1439,6 +1458,7 @@ final class MPVPlayerViewController: UIViewController {
 
     @objc private func willResignActive() {
         guard mpv != nil else { return }
+        pictureInPictureController?.takeSpareFrameNow()
         let coreGeneration = mpvGeneration
         mpvQueue.async { [weak self] in
             guard let self, self.mpvGeneration == coreGeneration, self.mpv != nil else { return }
@@ -2645,16 +2665,29 @@ final class MPVPlayerViewController: UIViewController {
         cachedVideoHeight = 0
         cachedFrameRate = 30.0
         lastMediaInfoRefreshTime = 0
+        mediaInfoQuickUntil = CACurrentMediaTime() + Self.mediaInfoQuickStart
         mediaInfoGeneration &+= 1
+        mediaInfoLock.unlock()
+    }
+
+    /// Fork (24 Dec): the info window opened or closed.
+    func videoDetailsWanted(_ wanted: Bool) {
+        mediaInfoLock.lock()
+        mediaInfoWanted = wanted
+        if wanted { lastMediaInfoRefreshTime = 0 }
         mediaInfoLock.unlock()
     }
 
     private func scheduleMediaInfoRefreshIfNeeded() {
         let now = CACurrentMediaTime()
         mediaInfoLock.lock()
+        let interval = mediaInfoWanted || now < mediaInfoQuickUntil || cachedVideoWidth == 0
+            ? Self.mediaInfoRefreshInterval
+            : Self.mediaInfoIdleInterval
         let shouldRefresh = !isMediaInfoRefreshInFlight &&
-            (now - lastMediaInfoRefreshTime) >= Self.mediaInfoRefreshInterval
+            (now - lastMediaInfoRefreshTime) >= interval
         if shouldRefresh {
+            mediaInfoReads += 1
             isMediaInfoRefreshInFlight = true
             lastMediaInfoRefreshTime = now
         }
@@ -2851,6 +2884,13 @@ final class MPVPlayerViewController: UIViewController {
         let bufferingCache = getFlag("paused-for-cache")
         let cacheSpeed = getCacheSpeedBytesPerSecond()
         let cacheAhead = getDouble("demuxer-cache-duration")
+        forkNoteDownload(
+            playing: !paused && !idle && !eofReached,
+            seeking: seeking,
+            loading: bufferingCache,
+            speed: cacheSpeed,
+            ahead: cacheAhead
+        )
 
         return PlaybackStateSnapshot(
             isLoading: (idle && !paused && !eofReached) || seeking || bufferingCache,
@@ -2903,7 +2943,7 @@ final class MPVPlayerViewController: UIViewController {
 
     private func syncNowPlayingPlaybackState(isPlaying: Bool, force: Bool = false) {
         let start = CACurrentMediaTime()
-        pictureInPictureController?.updatePlaybackState()
+        pictureInPictureController?.updatePlaybackState(onlyChanges: !force)
         nowPlayingController.syncPlayback(
             positionMs: positionMs,
             durationMs: durationMs,
@@ -3354,6 +3394,7 @@ final class MPVPlayerViewController: UIViewController {
                         self.logCurrentAudioOutput()
                         self.performDeviceLossResume()
                         self.applyHighResolutionMemoryGuardIfNeeded()
+                        self.forkStartDownloadRest()
                     }
                 case MPV_EVENT_PLAYBACK_RESTART:
                     DispatchQueue.main.async {
@@ -3526,6 +3567,7 @@ final class MPVPlayerViewController: UIViewController {
         setStringProperty("demuxer-max-bytes", "\(Self.constrainedDemuxerMaxBytes)")
         setStringProperty("demuxer-max-back-bytes", "\(Self.constrainedDemuxerMaxBackBytes)")
         InAppLogBridge.shared.info(tag: "MPV/iOS", message: "Software decoding \(codec), using the smaller demuxer cache")
+        forkStartDownloadRest()
     }
 
     func setStringProperty(_ name: String, _ value: String) {
@@ -3546,6 +3588,114 @@ final class MPVPlayerViewController: UIViewController {
             var data = value
             self?.checkError(mpv_set_property(ctx, name, MPV_FORMAT_INT64, &data))
         }
+    }
+
+    // MARK: Fork: the download fills up, then rests
+
+    // Fork (24 Dec): with a full buffer mpv kept topping it up, packet by packet, so the Wi-Fi never slept. Now it
+    // fills up, then waits until some seconds of video are left (demuxer-hysteresis-secs, made for saving power).
+    // A rest is at most 15 s, so the server doesn't hang up, and at least 10 s of video always stay. The first time
+    // a film has to stop to load, it's off for the rest of that film. All on the player's own queue.
+    private static let downloadRestKeepsSeconds = 10.0
+    private static let downloadRestLongestSeconds = 15.0
+    private var downloadRestOn = false
+    private var downloadSampleAt: CFTimeInterval = 0
+    private var downloadPlayedSeconds = 0.0
+    private var downloadRestedSeconds = 0.0
+    private var downloadPlayedInAll = 0.0
+    private var downloadRests = 0
+    private var downloadStops = 0
+    private var downloadResting = false
+    private var downloadWasLoading = false
+    private var downloadLastSeekAt: CFTimeInterval = 0
+    private var forkJobsSince: CFTimeInterval = CACurrentMediaTime()
+
+    private func forkStartDownloadRest() {
+        let coreGeneration = mpvGeneration
+        let url = lastLoadRequest?.urlString ?? ""
+        mpvQueue.async { [weak self] in
+            guard let self, self.mpvGeneration == coreGeneration, self.mpv != nil else { return }
+            self.downloadRestOn = false
+            self.downloadPlayedInAll = 0
+            self.downloadWasLoading = false
+            self.downloadLastSeekAt = CACurrentMediaTime()
+            let host = URL(string: url)?.host ?? ""
+            let own = host.isEmpty || host == "localhost" || host.hasPrefix("127.")
+            let length = self.getDouble("duration")
+            let bytes = Double(self.getInt("file-size"))
+            var keep = 0.0
+            var why = "off for this video"
+            if own {
+                why += " (it's on the phone or made here)"
+            } else if self.isEmbeddedPreviewMode {
+                why += " (a preview)"
+            } else if length <= 60 || bytes < 20 * 1024 * 1024 {
+                why += " (live, a playlist or very short)"
+            } else {
+                let fits = Double(self.getInt("demuxer-max-bytes")) / (bytes / length)
+                if fits >= Self.downloadRestKeepsSeconds + 4 {
+                    keep = max(Self.downloadRestKeepsSeconds, fits - Self.downloadRestLongestSeconds)
+                    why = String(format: "fills up to about %.0f s of video, then waits until %.0f s are left", fits, keep)
+                } else {
+                    why += String(format: " (only about %.0f s of it fit in the buffer)", fits)
+                }
+            }
+            self.checkError(mpv_set_property_string(self.mpv, "demuxer-hysteresis-secs", String(format: "%.1f", keep)))
+            let now = Double(self.getString("demuxer-hysteresis-secs") ?? "") ?? -1
+            self.downloadRestOn = keep > 0 && now > 0
+            if keep > 0 && now <= 0 { why = "this player version doesn't know it: nothing changed" }
+            InAppLogBridge.shared.info(tag: "Player/Energy", message: "download rests: \(why)")
+        }
+    }
+
+    /// Fork: on the player's queue, 4 times a second.
+    private func forkNoteDownload(playing: Bool, seeking: Bool, loading: Bool, speed: Int64, ahead: Double) {
+        let now = CACurrentMediaTime()
+        let seconds = min(1, max(0, now - downloadSampleAt))
+        downloadSampleAt = now
+        if seeking { downloadLastSeekAt = now }
+        if playing {
+            downloadPlayedSeconds += seconds
+            downloadPlayedInAll += seconds
+            let resting = speed == 0 && ahead > 5
+            if resting {
+                downloadRestedSeconds += seconds
+                if !downloadResting { downloadRests += 1 }
+            }
+            downloadResting = resting
+        }
+        if loading && !downloadWasLoading && downloadPlayedInAll > 10 && now - downloadLastSeekAt > 10 {
+            downloadStops += 1
+            if downloadRestOn {
+                downloadRestOn = false
+                checkError(mpv_set_property_string(mpv, "demuxer-hysteresis-secs", "0"))
+                InAppLogBridge.shared.warn(
+                    tag: "Player/Energy",
+                    message: "download rests: off for the rest of this film, because it had to stop to load"
+                )
+            }
+        }
+        downloadWasLoading = loading
+    }
+
+    /// Fork (24 Dec): how often the small jobs ran since the last line, and how long the download rested.
+    private func forkJobsNote(told: Int, frames: Int) -> String {
+        let now = CACurrentMediaTime()
+        let seconds = Int(max(1, now - forkJobsSince))
+        forkJobsSince = now
+        mediaInfoLock.lock()
+        let reads = mediaInfoReads
+        mediaInfoReads = 0
+        mediaInfoLock.unlock()
+        let played = downloadPlayedSeconds
+        let percent = played > 0 ? Int(min(100, downloadRestedSeconds / played * 100)) : 0
+        let note = "small jobs in \(seconds) s: picture-in-picture told \(told)x, spare frames \(frames), video details read \(reads)x, " +
+            "download rested \(percent)% of \(Int(played)) s, \(downloadRests) rests, \(downloadStops) stops to load"
+        downloadPlayedSeconds = 0
+        downloadRestedSeconds = 0
+        downloadRests = 0
+        downloadStops = 0
+        return note
     }
 
     private func setVideoEqualizer(_ name: String, _ value: Int) {
@@ -3781,6 +3931,38 @@ final class PlayerHostViewController: UIViewController {
 final class MPVPlayerBridgeCreator: NSObject, NuvioPlayerBridgeCreator {
     func createBridge() -> any NuvioPlayerBridge {
         return MPVPlayerBridgeImpl()
+    }
+
+    // Fork (24 Dec): the power line for browsing (no film open): the same reading as in the player's line.
+    private var lastCpuSeconds: Double = 0
+    private var lastUptime: TimeInterval = 0
+    private var lastThreadCpu: [String: Double] = [:]
+
+    func phoneReading() -> String {
+        let cpuSeconds = MPVPlayerBridgeImpl.processCpuSeconds()
+        let uptime = ProcessInfo.processInfo.systemUptime
+        let threads = MPVPlayerBridgeImpl.threadCpuByName()
+        let span = uptime - lastUptime
+        var parts: [String] = []
+        if lastUptime > 0 && span > 1 {
+            parts.append(
+                "processor \(Int(max(0, (cpuSeconds - lastCpuSeconds) / span * 100)))% over the last \(Int(span)) s " +
+                    "(100% = one core fully busy)"
+            )
+            let earlier = lastThreadCpu
+            let busiest = threads
+                .map { (name, seconds) in (name, max(0, seconds - (earlier[name] ?? 0)) / span * 100) }
+                .filter { $0.1 >= 1 }
+                .sorted { $0.1 > $1.1 }
+                .prefix(5)
+                .map { "\($0.0) \(Int($0.1))%" }
+            if !busiest.isEmpty { parts.append("by thread: " + busiest.joined(separator: ", ")) }
+        }
+        lastCpuSeconds = cpuSeconds
+        lastUptime = uptime
+        lastThreadCpu = threads
+        parts.append(contentsOf: MPVPlayerBridgeImpl.phoneState())
+        return parts.joined(separator: ", ")
     }
 
     func closeParkedPictureInPicture() {

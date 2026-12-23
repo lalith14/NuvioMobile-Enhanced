@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
+import com.nuvio.app.core.logging.countPageDraws
 import com.nuvio.app.core.network.NetworkCondition
 import com.nuvio.app.core.network.NetworkStatusRepository
 import com.nuvio.app.core.ui.LocalNuvioBottomNavigationOverlayPadding
@@ -809,9 +810,37 @@ fun HomeScreen(
                 }
                 candidate.content.id to cached
             }.toMap()
+            // Fork (24 Dec): shows with nothing next: remembered, so their details aren't downloaded again each
+            // time Home comes back.
+            val nothingNextToday = CurrentDateProvider.todayIsoDate()
+            val nothingNextRest = listOf(
+                activeProfileId,
+                effectiveWatchProgressSource,
+                metaProviderKey,
+                continueWatchingPreferences.showUnairedNextUp,
+                continueWatchingPreferences.upNextFromFurthestEpisode,
+                dismissedNextUpKeys.hashCode(),
+                simklRewatchRuns.hashCode(),
+                nextUpWatchedItems.fold(nextUpWatchedItems.size) { hash, item ->
+                    31 * (31 * (31 * hash + item.id.hashCode()) + (item.season ?: -1)) + (item.episode ?: -1)
+                },
+            )
+            val progressByShow = watchProgressUiState.entries.groupBy { it.parentMetaId }
+            fun nothingNextKey(candidate: CompletedSeriesCandidate) = ForkNothingNext.key(
+                contentId = candidate.content.id,
+                season = candidate.seasonNumber,
+                episode = candidate.episodeNumber,
+                day = nothingNextToday,
+                rest = nothingNextRest + progressByShow[candidate.content.id].orEmpty()
+                    .map { "${it.videoId}:${it.isEffectivelyCompleted}" }.sorted(),
+            )
+            val withNothingNext = completedSeriesCandidates
+                .filter { it.content.id !in cachedResolvedNextUpItems && ForkNothingNext.isKnown(nothingNextKey(it)) }
+                .mapTo(mutableSetOf()) { it.content.id }
             val candidatesToResolve = completedSeriesCandidates.filter { candidate ->
-                candidate.content.id !in cachedResolvedNextUpItems
+                candidate.content.id !in cachedResolvedNextUpItems && candidate.content.id !in withNothingNext
             }
+            ForkNothingNext.note(lookedUp = candidatesToResolve.size, remembered = withNothingNext.size)
             val resolutionPlan = planHomeNextUpResolutionCandidates(candidatesToResolve)
             val resolutionCandidates = resolutionPlan.initialCandidates
             val deferredResolutionCandidates = resolutionPlan.deferredCandidates
@@ -820,11 +849,11 @@ fun HomeScreen(
                 val cachedResults = mergeHomeNextUpItemsWithCache(
                     resolvedItems = cachedResolvedNextUpItems,
                     cachedItems = cachedNextUpItems,
-                    conclusivelyProcessedContentIds = cachedResolvedNextUpItems.keys,
+                    conclusivelyProcessedContentIds = cachedResolvedNextUpItems.keys + withNothingNext,
                 )
                 withContext(Dispatchers.Main) {
                     nextUpItemsBySeries = cachedResults
-                    processedNextUpContentIds = cachedResolvedNextUpItems.keys
+                    processedNextUpContentIds = cachedResolvedNextUpItems.keys + withNothingNext
                     settledNextUpSeeds = completedSeriesCandidates.nextUpSeeds()
                 }
                 saveContinueWatchingSnapshots(
@@ -842,7 +871,7 @@ fun HomeScreen(
             val todayIsoDate = CurrentDateProvider.todayIsoDate()
             val semaphore = Semaphore(NEXT_UP_RESOLUTION_CONCURRENCY)
             val freshResults = mutableMapOf<String, Pair<Long, ContinueWatchingItem>>()
-            val processedFreshContentIds = mutableSetOf<String>()
+            val processedFreshContentIds = withNothingNext.toMutableSet()
 
             suspend fun resolveCandidatesStreaming(
                 candidates: List<CompletedSeriesCandidate>,
@@ -896,6 +925,7 @@ fun HomeScreen(
                     while (resolution != null) {
                         remaining -= 1
                         if (resolution.attempt.isConclusive) {
+                            if (resolution.attempt.resolved == null) ForkNothingNext.remember(nothingNextKey(resolution.candidate))
                             processedFreshContentIds += resolution.candidate.content.id
                             shouldPublish = true
                         }
@@ -1075,6 +1105,8 @@ fun HomeScreen(
                 watchedItems = watchedUiState.items,
                 progressEntries = watchProgressUiState.entries,
                 todayIsoDate = inputs.third,
+                // Simkl adds episodes under other ids, which aren't in these lists: always looked up there.
+                savedFor = "${activeProfileId}_$effectiveWatchProgressSource".takeIf { effectiveWatchProgressSource != WatchProgressSource.SIMKL },
             )
         ) {
             resolvedBadgeInputs.value = inputs
@@ -1119,7 +1151,7 @@ fun HomeScreen(
         onInitialContentRendered?.invoke()
     }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize().countPageDraws()) {
         val homeSectionPadding = homeSectionHorizontalPaddingForWidth(maxWidth.value)
         val posterCardStyle = rememberPosterCardStyleUiState()
         val continueWatchingLayout = rememberContinueWatchingLayout(maxWidth.value, posterCardStyle)

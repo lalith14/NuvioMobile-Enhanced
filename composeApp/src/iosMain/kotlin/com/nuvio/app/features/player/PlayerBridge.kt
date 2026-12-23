@@ -119,6 +119,8 @@ interface NuvioPlayerBridge {
     fun diagnosticsLine(): String
     /** Fork (22 Dec): reads the player's part of [diagnosticsLine] in the background, ready a moment later. */
     fun refreshDiagnostics()
+    /** Fork (24 Dec): the info window is open: read the video's details every second, not every 15 s. */
+    fun wantVideoDetails(wanted: Boolean)
     /** Fork: where the next loaded file starts (ms, 0 = beginning), so a resume opens there directly. */
     fun setStartPositionMs(positionMs: Long)
     fun getBufferedMs(): Long
@@ -153,6 +155,9 @@ object NuvioPlayerBridgeFactory {
 
     val isRegistered: Boolean get() = factoryRef != null
 
+    /** Fork (24 Dec): what the app and phone used since the last call, for the browsing power line. */
+    fun phoneReading(): String? = factoryRef?.phoneReading()
+
     fun closeParkedPictureInPicture() {
         factoryRef?.closeParkedPictureInPicture()
     }
@@ -164,6 +169,9 @@ object NuvioPlayerBridgeFactory {
  */
 interface NuvioPlayerBridgeCreator {
     fun createBridge(): NuvioPlayerBridge
+
+    /** Fork (24 Dec): what the app and phone used since the last call. Main thread. */
+    fun phoneReading(): String
 
     fun closeParkedPictureInPicture()
 }

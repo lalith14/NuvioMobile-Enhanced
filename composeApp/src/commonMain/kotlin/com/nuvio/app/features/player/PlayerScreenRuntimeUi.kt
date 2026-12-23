@@ -1231,6 +1231,8 @@ private fun PlayerScreenRuntime.RenderPlayerModals() {
     } else {
         Snapshot.withoutReadObservation { scrubbingPositionMs ?: playbackSnapshot.positionMs }
     }
+    // Fork (24 Dec): the details (bitrate...) are only read every second while their window is open.
+    LaunchedEffect(playerController, showStreamInfoModal) { playerController?.wantVideoDetails(showStreamInfoModal) }
     val snapshotMediaInfoJson by remember(this) { derivedStateOf { playbackSnapshot.mediaInfoJson } }
     PlayerChaptersPanel(
         visible = showChaptersPanel && chapters.isNotEmpty(),

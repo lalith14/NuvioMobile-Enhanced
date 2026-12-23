@@ -2,7 +2,10 @@ package com.nuvio.app.features.player
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import com.nuvio.app.core.logging.ForkCheck
+import com.nuvio.app.core.logging.ForkChecks
 import com.nuvio.app.core.logging.InAppLogger
+import com.nuvio.app.core.logging.PauseBrowsingPower
 import com.nuvio.app.core.ui.smooth.SmoothnessMode
 import com.nuvio.app.features.player.seekpreview.SeekPreviewOpening
 import com.nuvio.app.features.player.seekpreview.seekPreviewThermalLevel
@@ -28,14 +31,22 @@ private var lastThermalSeen = -1
 @Composable
 internal fun PlayerScreenRuntime.BindEnergyLog() {
     MeterControlsShown(controlsVisible)
+    PauseBrowsingPower()
     LaunchedEffect(activePlaybackKey) {
         var lastThermal = lastThermalSeen
         var lastLine: TimeSource.Monotonic.ValueTimeMark? = null
         val started = TimeSource.Monotonic.markNow()
+        val sound = ForkSoundCheck()
         while (true) {
             delay(CheckEveryMs)
             if (!initialLoadCompleted) continue
             val controller = playerController ?: continue
+            sound.look(
+                track = audioTracks.firstOrNull { it.index == selectedAudioIndex } ?: audioTracks.firstOrNull { it.isSelected },
+                tracks = audioTracks,
+                targets = preferredAudioLanguageTargets,
+                byHand = isUserExplicitAudioSelection,
+            )
             val thermal = seekPreviewThermalLevel()
             val changed = lastThermal >= 0 && thermal != lastThermal
             val sinceLast = lastLine?.elapsedNow()?.inWholeMilliseconds
@@ -49,6 +60,9 @@ internal fun PlayerScreenRuntime.BindEnergyLog() {
                     "phone ${thermalName(thermal)}"
                 }
                 val snapshot = playbackSnapshot
+                // Read once: it measures since the last time it was read.
+                val diagnostics = controller.diagnostics()
+                ForkPlayerJobs.judge(diagnostics)
                 val state = when {
                     snapshot.isLoading -> "loading"
                     snapshot.isPlaying -> "playing"
@@ -59,7 +73,7 @@ internal fun PlayerScreenRuntime.BindEnergyLog() {
                     listOfNotNull(
                         header,
                         "video $state",
-                        controller.diagnostics(),
+                        diagnostics,
                         // Fork (11 Dec): what the screen itself was doing since the last line.
                         "controls ${if (controlsVisible) "shown" else "hidden"} now; ${RedrawMeter.note()}",
                         SeekPreviewOpening.current?.energyNote(),
@@ -72,6 +86,36 @@ internal fun PlayerScreenRuntime.BindEnergyLog() {
             }
             lastThermal = thermal
             lastThermalSeen = thermal
+        }
+    }
+}
+
+/**
+ * Fork (24 Dec): reads the counters the iPhone player puts in its part of the energy line ("small jobs in 30 s: ...",
+ * "download ...") for the check list.
+ */
+internal object ForkPlayerJobs {
+    private val Jobs = Regex("small jobs in (\\d+) s: picture-in-picture told (\\d+)x, spare frames (\\d+), video details read (\\d+)x")
+    private val Rests = Regex("download rested (\\d+)% of (\\d+) s, (\\d+) rests, (\\d+) stops to load")
+
+    fun judge(line: String?) {
+        if (line == null) return
+        Jobs.find(line)?.groupValues?.drop(1)?.map { it.toInt() }?.let { (seconds, told, frames, details) ->
+            if (seconds < 10) return@let
+            val perMinute = { count: Int -> count * 60 / seconds }
+            val note = "a minute: picture-in-picture told ${perMinute(told)}x (was 240), spare frames ${perMinute(frames)} (was 120), " +
+                "video details read ${perMinute(details)}x (was 60)"
+            // The first 20 s of a film and an open info window read more, on purpose.
+            if (perMinute(told) > 60 || perMinute(frames) > 45) ForkChecks.wrong(ForkCheck.PlayerJobs, note) else ForkChecks.works(ForkCheck.PlayerJobs, note)
+        }
+        Rests.find(line)?.groupValues?.drop(1)?.map { it.toInt() }?.let { (percent, seconds, rests, stops) ->
+            if (seconds < 20) return@let
+            val note = "rested $percent% of $seconds s in $rests rests, $stops stops to load"
+            when {
+                stops > 0 -> ForkChecks.look(ForkCheck.DownloadRests, "$note; after a stop it doesn't rest any more in this film")
+                rests > 0 -> ForkChecks.works(ForkCheck.DownloadRests, note)
+                else -> ForkChecks.look(ForkCheck.DownloadRests, "$note (nothing to rest: a heavy file, a slow connection, or not full yet)")
+            }
         }
     }
 }

@@ -28,6 +28,16 @@ final class PlayerPictureInPictureController: NSObject,
     private var acceptingFrames = true
     private var feedingRestoreTransition = false
     private var lastPrimeTime: TimeInterval = 0
+    // Fork (24 Dec): what iOS was told last, so it's only told again when something changed (it was told 4 times
+    // a second for the whole film), and how often the small jobs ran, for the energy log.
+    private var toldPlaying: Bool?
+    private var toldDurationMs: Int64 = -1
+    private var toldSpeed: Float = 0
+    private var toldCount = 0
+    private var primedFrames = 0
+    /// Fork: a spare frame every 2 s is enough to show while the picture-in-picture window opens (was 0.5 s;
+    /// each one is a full 4K frame, and is converted first with Dolby Vision). Leaving the app takes a fresh one.
+    private static let primeInterval: TimeInterval = 2
     private var hasReceivedFrame = false
     private var receivedFrame: Bool {
         frameLock.lock()
@@ -154,11 +164,12 @@ final class PlayerPictureInPictureController: NSObject,
         frameLock.lock()
         guard acceptingFrames else { frameLock.unlock(); return }
         let now = ProcessInfo.processInfo.systemUptime
-        if !isPictureInPictureFrame && !feedingRestoreTransition && now - lastPrimeTime < 0.5 {
+        if !isPictureInPictureFrame && !feedingRestoreTransition && now - lastPrimeTime < Self.primeInterval {
             frameLock.unlock()
             return
         }
         lastPrimeTime = now
+        if !isPictureInPictureFrame { primedFrames += 1 }
         pendingFrame = (buffer, pts, isPictureInPictureFrame, doviMetadata)
         let schedule = !drainScheduled
         drainScheduled = true
@@ -234,7 +245,26 @@ final class PlayerPictureInPictureController: NSObject,
         frameLock.unlock()
     }
 
-    func updatePlaybackState() {
+    /// Fork (24 Dec): the next frame is taken as the spare one, whenever the last was (the app is being left).
+    func takeSpareFrameNow() {
+        frameLock.lock()
+        lastPrimeTime = 0
+        frameLock.unlock()
+    }
+
+    /// Fork (24 Dec): how often the small jobs ran since the last call: (iOS told, spare frames). Main thread.
+    func takeJobCounts() -> (told: Int, frames: Int) {
+        frameLock.lock()
+        let frames = primedFrames
+        primedFrames = 0
+        frameLock.unlock()
+        let told = toldCount
+        toldCount = 0
+        return (told, frames)
+    }
+
+    /// [onlyChanges]: from the player's own reading 4 times a second: says nothing when nothing changed.
+    func updatePlaybackState(onlyChanges: Bool = false) {
         if waitingForInlinePresentation,
            owner?.isPlayerPlaying != true || owner?.isPlayerLoading == true {
             cancelInlinePresentationWait()
@@ -243,10 +273,18 @@ final class PlayerPictureInPictureController: NSObject,
         guard let owner, let timebase else { return }
         let position = Double(owner.positionMs) / 1000
         let now = CMTimeGetSeconds(CMTimebaseGetTime(timebase))
-        if !now.isFinite || abs(now - position) > 0.25 {
+        let moved = !now.isFinite || abs(now - position) > 0.25
+        if moved {
             CMTimebaseSetTime(timebase, time: CMTime(seconds: position, preferredTimescale: 60000))
         }
-        CMTimebaseSetRate(timebase, rate: owner.isPlayerPlaying ? Double(owner.currentSpeed) : 0)
+        let playing = owner.isPlayerPlaying
+        let changed = toldPlaying != playing || toldDurationMs != owner.durationMs || toldSpeed != owner.currentSpeed
+        if onlyChanges && !changed && !moved { return }
+        toldPlaying = playing
+        toldDurationMs = owner.durationMs
+        toldSpeed = owner.currentSpeed
+        toldCount += 1
+        CMTimebaseSetRate(timebase, rate: playing ? Double(owner.currentSpeed) : 0)
         controller?.invalidatePlaybackState()
     }
 

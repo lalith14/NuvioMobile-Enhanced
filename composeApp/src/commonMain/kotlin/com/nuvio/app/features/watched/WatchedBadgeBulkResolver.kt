@@ -20,6 +20,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
+import kotlin.time.TimeSource
 
 private const val BADGE_RESOLUTION_CONCURRENCY = 2
 private const val AMBIGUOUS_MARKER = "__ambiguous__"
@@ -30,7 +31,10 @@ suspend fun resolveWatchedBadgesBulk(
     watchedItems: List<WatchedItem>,
     progressEntries: List<WatchProgressEntry>,
     todayIsoDate: String = CurrentDateProvider.todayIsoDate(),
+    /** Fork (24 Dec): the profile and history these answers are kept for (see [ForkWatchedTicks]); null: not kept. */
+    savedFor: String? = null,
 ): Boolean = withContext(Dispatchers.Default) {
+    val started = TimeSource.Monotonic.markNow()
     val touchedSeriesIds = buildSet {
         watchedItems.forEach { item ->
             if (item.type.isEpisodicType() && item.season != null && item.episode != null) {
@@ -56,7 +60,22 @@ suspend fun resolveWatchedBadgesBulk(
     val resolvedIds = mutableSetOf<String>()
     val resolvedStates = linkedMapOf<String, Boolean>()
 
+    // Fork (24 Dec): only the shows whose watched episodes changed since today's last check.
+    val savedTicks = savedFor?.let(ForkWatchedTicks::load)
+    val episodesByShow = if (savedTicks != null) ForkWatchedTicks.episodesByShow(watchedItems, progressEntries) else emptyMap()
+    val ticks = LinkedHashMap<String, ForkWatchedTick>()
+    var fromSaved = 0
+
     for (contentId in touchedSeriesIds) {
+        val episodes = episodesByShow[contentId].orEmpty()
+        val known = savedTicks?.answer(contentId, todayIsoDate, episodes)
+        if (known != null) {
+            ticks[contentId] = known
+            resolvedStates[known.key] = known.watched
+            resolvedIds.add(contentId)
+            fromSaved++
+            continue
+        }
         semaphore.withPermit {
             val meta = try {
                 MetaDetailsRepository.fetch(type = "series", id = contentId, cacheResult = false)
@@ -92,6 +111,7 @@ suspend fun resolveWatchedBadgesBulk(
                 resolvedStates[watchedItemKey(meta.type, meta.id)] = isFullyWatched
                 if (meta.type.isEpisodicType() && meta.videos.isNotEmpty()) {
                     resolvedIds.add(contentId)
+                    ticks[contentId] = ForkWatchedTick(watchedItemKey(meta.type, meta.id), isFullyWatched, episodes)
                 }
             }
         }
@@ -99,6 +119,15 @@ suspend fun resolveWatchedBadgesBulk(
     }
 
     WatchedRepository.updateFullyWatchedSeriesStates(resolvedStates)
+    if (savedFor != null) {
+        ForkWatchedTicks.save(savedFor, ForkWatchedTicks(day = todayIsoDate, shows = ticks))
+        ForkWatchedTicks.note(
+            saved = fromSaved,
+            lookedUp = touchedSeriesIds.size - fromSaved,
+            failed = touchedSeriesIds.size - resolvedIds.size,
+            ms = started.elapsedNow().inWholeMilliseconds,
+        )
+    }
     log.i { "Bulk badge resolution complete: resolved ${resolvedIds.size}/${touchedSeriesIds.size}" }
 
     // Sibling expansion

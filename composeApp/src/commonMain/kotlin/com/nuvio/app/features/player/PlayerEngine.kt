@@ -26,6 +26,8 @@ interface PlayerEngineController {
     fun diagnostics(): String? = null
     /** Fork (22 Dec): gets the player's part of [diagnostics] ready in the background (a moment later). */
     fun refreshDiagnostics() {}
+    /** Fork (24 Dec): the info window is open (true): read the video's details every second again, not every 15 s. */
+    fun wantVideoDetails(wanted: Boolean) {}
     fun currentPlayerVolume(): PlayerAudioLevel = PlayerAudioLevel(
         fraction = 1f,
         isMuted = false,

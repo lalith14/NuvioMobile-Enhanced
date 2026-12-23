@@ -141,6 +141,8 @@ private final class RecordingPlayerFactory: NSObject, NuvioPlayerBridgeCreator {
         return bridge
     }
 
+    func phoneReading() -> String { "" }
+
     func closeParkedPictureInPicture() {}
 }
 

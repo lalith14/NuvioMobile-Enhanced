@@ -158,6 +158,8 @@ actual fun PlatformPlayerSurface(
 
             override fun refreshDiagnostics() = bridge.refreshDiagnostics()
 
+            override fun wantVideoDetails(wanted: Boolean) = bridge.wantVideoDetails(wanted)
+
             override val keepsPlaybackInBackground: Boolean
                 get() = bridge.getKeepsPlaybackInBackground()
 
