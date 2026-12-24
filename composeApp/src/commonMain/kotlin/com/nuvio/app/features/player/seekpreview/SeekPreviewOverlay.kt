@@ -524,10 +524,10 @@ private fun DrawScope.drawSoftShadow(centre: Offset, width: Float, height: Float
 
 @Composable
 private fun PreviewTime(controller: SeekPreviewController, positionMs: () -> Long, modifier: Modifier) {
-    // Fork (12 Dec): when the finger pauses, the time is the exact picture's own time (where letting go starts).
-    val pauseMs = controller.pauseFrameMs
+    // Fork (24 Dec): the picture's own time, because letting go starts there; the finger's without a clear picture.
+    val fingerMs = positionMs()
     Text(
-        text = formatPlaybackTime(if (pauseMs >= 0L) pauseMs else positionMs()),
+        text = formatPlaybackTime(controller.landingSpot(fingerMs)?.atMs ?: fingerMs),
         style = MaterialTheme.nuvioTypeScale.labelSm.copy(
             fontSize = 15.sp,
             fontWeight = FontWeight.Bold,

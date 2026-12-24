@@ -40,9 +40,13 @@ import androidx.compose.ui.layout.onSizeChanged
 import com.nuvio.app.features.player.seekpreview.SeekLanding
 import com.nuvio.app.features.player.seekpreview.doneReason
 import com.nuvio.app.features.player.seekpreview.landingPictureMs
-import com.nuvio.app.features.player.seekpreview.keyframeTargetMs
+import com.nuvio.app.features.player.seekpreview.keyframeSeekMs
+import com.nuvio.app.features.player.seekpreview.landingSpot
+import com.nuvio.app.features.player.seekpreview.startedOnPicture
 import com.nuvio.app.features.player.seekpreview.rememberSeekPreviewController
 import com.nuvio.app.features.player.skip.PlayerNextEpisodeRules
+import com.nuvio.app.core.logging.ForkCheck
+import com.nuvio.app.core.logging.ForkChecks
 import com.nuvio.app.core.logging.InAppLogger
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.unit.Dp
@@ -679,6 +683,17 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
                         "${landing.heldPictures} seek-bar pictures were still being made (no new ones meanwhile)" +
                         (pictureFrameMs?.let { "; the picture you saw is from ${it / 1000.0}s, ${kotlin.math.abs(snapshot.positionMs - it) / 100 / 10.0} s from where the video is" } ?: ""),
                 )
+                val sinceMs = landing.started.elapsedNow().inWholeMilliseconds
+                when {
+                    !landing.onPicture -> ForkChecks.look(ForkCheck.LetGo, "no clear picture was showing: it started at your finger")
+                    pictureFrameMs == null -> Unit
+                    startedOnPicture(snapshot.positionMs, pictureFrameMs, sinceMs, snapshot.isPlaying) ->
+                        ForkChecks.works(ForkCheck.LetGo, "started on the picture you saw (${pictureFrameMs / 1000.0}s), ready in $sinceMs ms")
+                    else -> ForkChecks.wrong(
+                        ForkCheck.LetGo,
+                        "the picture was from ${pictureFrameMs / 1000.0}s, the film is at ${snapshot.positionMs / 1000.0}s after $sinceMs ms ($reason)",
+                    )
+                }
                 break
             }
         }
@@ -960,40 +975,40 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
                             "no picture close"
                         }) + "; that spot is " + if (alreadyLoaded) "already loaded" else "not loaded yet",
                     )
-                    // Fork (12 Dec): the exact picture shown when the finger paused: start on exactly that frame.
+                    // Fork (24 Dec): start on the picture that's showing: the exact one made when the finger paused,
+                    // or the saved one.
+                    val spot = if (isPartyControlLocked) null else seekPreview?.landingSpot(targetMs)
                     val pauseFrameMs = if (isPartyControlLocked) null else seekPreview?.pauseLandingMs(targetMs)
-                    // Fork: land on the full picture you saw (starts at once, no decoding forward).
-                    val keyframeMs = if (isPartyControlLocked) null else pauseFrameMs?.let { frameMs ->
-                        // The 1 ms nudge keeps the player on that very key frame whichever way it jumps.
-                        if (frameMs >= playbackSnapshot.positionMs) (frameMs - 1L).coerceAtLeast(0L) else frameMs + 1L
-                    } ?: seekPreview?.keyframeTargetMs(targetMs, pictureMs, playbackSnapshot.positionMs)
+                    val startMs = spot?.atMs ?: targetMs
+                    val onKeyframe = spot?.onKeyframe == true
                     // Fork (12 Dec): no new seek-bar pictures until the video plays at the new spot.
                     val heldPictures = seekPreview?.holdForLanding() ?: 0
                     fun landing(atMs: Long) = SeekLanding(
                         targetMs = atMs,
                         pictureMs = pictureMs,
-                        onKeyframe = keyframeMs != null,
+                        onKeyframe = onKeyframe,
+                        onPicture = spot != null,
                         alreadyLoaded = alreadyLoaded,
                         heldPictures = heldPictures,
                         pauseFrameMs = pauseFrameMs,
                     )
-                    if (keyframeMs != null) {
+                    if (spot != null) {
                         InAppLogger.info(
                             "Player/SeekPreview",
-                            (if (pauseFrameMs != null) "landing on the exact picture you paused on" else "landing on the picture's own frame") +
-                                " at ${keyframeMs / 1000.0}s " +
-                                "(${(keyframeMs - targetMs) / 1000.0}s from your finger): starts without decoding forward",
+                            (if (pauseFrameMs != null) "landing on the exact picture you paused on" else "landing on the picture you saw") +
+                                " at ${startMs / 1000.0}s (${(startMs - targetMs) / 1000.0}s from your finger): " +
+                                if (onKeyframe) "starts without decoding forward" else "from the light copy, so the player looks for the exact moment",
                         )
-                        seekLanding = landing(keyframeMs)
-                        finishTimelineScrub(keyframeMs)
-                        playerController?.seekToKeyframe(keyframeMs)
+                    }
+                    seekLanding = landing(startMs)
+                    finishTimelineScrub(startMs)
+                    if (onKeyframe) {
+                        playerController?.seekToKeyframe(keyframeSeekMs(startMs, playbackSnapshot.positionMs))
                     } else {
-                        seekLanding = landing(targetMs)
-                        finishTimelineScrub(targetMs)
-                        playerController?.seekTo(targetMs)
+                        playerController?.seekTo(startMs)
                     }
                     scheduleProgressSyncAfterSeek()
-                    publishPartyPlayback(positionMs = keyframeMs ?: targetMs)
+                    publishPartyPlayback(positionMs = startMs)
                 }
             },
             horizontalSafePadding = horizontalSafePadding,

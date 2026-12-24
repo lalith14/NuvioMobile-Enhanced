@@ -156,6 +156,7 @@ private const val TimeoutsBeforeSkipping = 2
 
 /** Fork: the exact frame time of each picture (second=ms per line), kept next to the pictures. */
 private const val FrameTimesFile = "frames.txt"
+private const val CopyTimesFile = "copyframes.txt"
 
 /** Fork: bump when pictures come out differently, so old saved ones are made again. */
 private const val PictureStyle = "v4"
@@ -317,6 +318,8 @@ internal class SeekPreviewFullSet(
     private var copyRecheckFailures = 0
     /** Fork: the exact time of the frame behind each picture of the playing file made this session. */
     private val frameTimes = HashMap<Int, Long>()
+    /** Fork (24 Dec): the same for pictures from the light copy, counted in the playing film's own time. */
+    private val copyTimes = HashMap<Int, Long>()
     private val frameTimesLock = SynchronizedObject()
 
     // Fork: connections opened as soon as the player has the link (before the video's length is
@@ -844,8 +847,18 @@ internal class SeekPreviewFullSet(
                             watchdog.cancel()
                         }
                         if (stall.fired) throw PictureTimeout(limitMs)
-                        if (!fromCopyNow) {
-                            active.lastFrameMs()?.let { at -> synchronized(frameTimesLock) { frameTimes[second] = at } }
+                        // The copy's time of that frame, turned back into the film's (askMs the other way round).
+                        val shift = pictureShiftMs
+                        val scale = pictureScale
+                        active.lastFrameMs()?.let { at ->
+                            synchronized(frameTimesLock) {
+                                if (fromCopyNow) {
+                                    copyTimes[second] = ((at - shift) / scale).toLong().coerceAtLeast(0L)
+                                } else {
+                                    frameTimes[second] = at
+                                    copyTimes -= second
+                                }
+                            }
                         }
                         Triple(jpeg, active.lastTimings(), fromCopyNow)
                     }
@@ -1489,6 +1502,7 @@ internal class SeekPreviewFullSet(
             val list = if (unverifiedOnly) copyUnverified.toList() else fromCopy.toList()
             fromCopy -= list.toSet()
             copyUnverified.clear()
+            copyTimes -= list.toSet()
             list
         }
         removeSaved(removed)
@@ -1675,6 +1689,11 @@ internal class SeekPreviewFullSet(
             val at = line.substringAfter('=', "").toLongOrNull() ?: return@forEach
             synchronized(frameTimesLock) { frameTimes[second] = at }
         }
+        SeekPreviewDisk.read(setId, CopyTimesFile)?.decodeToString()?.lineSequence()?.forEach { line ->
+            val second = line.substringBefore('=').toIntOrNull() ?: return@forEach
+            val at = line.substringAfter('=', "").toLongOrNull() ?: return@forEach
+            synchronized(frameTimesLock) { copyTimes[second] = at }
+        }
     }
 
     /** Fork: saves the frame times (every 20 pictures and when the player closes). */
@@ -1683,10 +1702,17 @@ internal class SeekPreviewFullSet(
             frameTimes.entries.filter { it.key in available }.joinToString("\n") { "${it.key}=${it.value}" }
         }
         if (text.isNotEmpty()) SeekPreviewDisk.write(setId, FrameTimesFile, text.encodeToByteArray())
+        val fromCopies = synchronized(frameTimesLock) {
+            copyTimes.entries.filter { it.key in available }.joinToString("\n") { "${it.key}=${it.value}" }
+        }
+        if (fromCopies.isNotEmpty()) SeekPreviewDisk.write(setId, CopyTimesFile, fromCopies.encodeToByteArray())
     }
 
-    /** Fork: the exact time (ms) of the frame behind the picture at [second], when known. */
-    fun frameMsOf(second: Int): Long? = synchronized(frameTimesLock) { frameTimes[second] }
+    /** Fork: the exact time (ms, of the playing film) of the frame behind the picture at [second], when known. */
+    fun frameMsOf(second: Int): Long? = synchronized(frameTimesLock) { copyTimes[second] ?: frameTimes[second] }
+
+    /** Fork (24 Dec): the picture at [second] is a full picture (key frame) of the playing file itself. */
+    fun isOwnFrame(second: Int): Boolean = synchronized(frameTimesLock) { second !in copyTimes && second in frameTimes }
 
     private fun writeMeta(durationS: Int) {
         if (SeekPreviewDisk.read(setId, "meta.txt") != null) return

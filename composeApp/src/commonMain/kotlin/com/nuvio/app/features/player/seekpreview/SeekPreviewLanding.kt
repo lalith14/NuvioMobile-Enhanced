@@ -21,6 +21,8 @@ internal class SeekLanding(
     val heldPictures: Int = 0,
     /** Fork (12 Dec): the exact frame time of the pause picture you saw, when landing on it. */
     val pauseFrameMs: Long? = null,
+    /** Fork (24 Dec): starting on the picture that was showing (not at the finger). */
+    val onPicture: Boolean = false,
 ) {
     val started = TimeSource.Monotonic.markNow()
 }
@@ -47,32 +49,54 @@ internal fun SeekLanding.doneReason(
     return when {
         elapsedMs >= 8_000L -> "gave up waiting"
         sawLoading && !isLoading && abs(ahead) <= 5_000L -> "stream loaded the new spot"
-        isPlaying && !isLoading && ahead in 100L..5_000L -> "video is playing from there"
+        // Not further on than it can have played since: before the jump is made the old spot can be close by too.
+        isPlaying && !isLoading && ahead in 100L..minOf(5_000L, playedAtMostMs(elapsedMs)) -> "video is playing from there"
         !isPlaying && !isLoading && sawLoading && abs(ahead) <= 2_000L -> "video loaded there (paused)"
         !isPlaying && !isLoading && elapsedMs >= 1_500L && abs(ahead) <= 2_000L -> "video is there (paused)"
         else -> null
     }
 }
 
-/** Fork: letting go lands straight on the picture you saw when it's at most this far from your finger. */
+/** Fork: letting go lands on the picture you saw when it isn't further than this from your finger (further: it's dimmed). */
 private const val LandOnPictureWithinMs = 10_000L
 
-/**
- * Fork: ...and only when its own frame (a key frame: the video starts there without decoding forward)
- * is at most this far from the finger. 3 s since 12 Dec: no picture is shown after letting go any
- * more, so landing 10 s away from the finger would look like the wrong spot.
- */
-private const val LandOnFrameWithinMs = 3_000L
+/** Fork (24 Dec): a picture's own frame is a little before its spot on the bar; not more than this from the finger. */
+private const val LandOnFrameWithinMs = 20_000L
+
+/** Fork: the film starts at [atMs]; [onKeyframe]: a key frame of the playing file, so it starts without decoding forward. */
+internal class SeekLandingSpot(val atMs: Long, val onKeyframe: Boolean)
 
 /**
- * Fork: where to land after letting go at [targetMs]: the full picture (key frame) behind the picture
- * you saw at [pictureMs], so the player can start at once instead of decoding forward to the exact
- * second (about 0.3-1 s faster, more on 4K). Null: land on [targetMs] exactly. The 1 ms nudge keeps
- * the player on that very key frame whichever way it jumps.
+ * Fork (24 Dec, owner: "when i leave the scrubber the exact screen doesnt come"): letting go at [targetMs] starts on
+ * the very picture that's showing, wherever the finger is between two pictures (they are 10 s apart). Before, only
+ * when it was within 3 s of the finger; else the film started at the finger, up to 11 s from the picture. A picture
+ * from the light copy isn't at a key frame of the playing file: then the player looks for the exact moment. Null:
+ * no clear picture is showing (or its time isn't known): start at the finger.
  */
-internal fun SeekPreviewController.keyframeTargetMs(targetMs: Long, pictureMs: Long?, currentMs: Long): Long? {
-    if (pictureMs == null || abs(pictureMs - targetMs) > LandOnPictureWithinMs) return null
-    val frameMs = frameMsOf((pictureMs / 1000L).toInt()) ?: return null
-    if (abs(frameMs - targetMs) > LandOnFrameWithinMs) return null
-    return if (frameMs >= currentMs) (frameMs - 1L).coerceAtLeast(0L) else frameMs + 1L
+internal fun landingSpot(targetMs: Long, pictureMs: Long?, frameMs: Long?, ownFrame: Boolean): SeekLandingSpot? {
+    if (pictureMs == null || frameMs == null) return null
+    if (abs(pictureMs - targetMs) > LandOnPictureWithinMs || abs(frameMs - targetMs) > LandOnFrameWithinMs) return null
+    return SeekLandingSpot(frameMs, onKeyframe = ownFrame)
 }
+
+/** Where letting go at [targetMs] would start now: the time label shows it while you drag. */
+internal fun SeekPreviewController.landingSpot(targetMs: Long): SeekLandingSpot? {
+    pauseLandingMs(targetMs)?.let { return SeekLandingSpot(it, onKeyframe = true) }
+    val pictureMs = landingPictureMs(targetMs) ?: return null
+    val second = (pictureMs / 1000L).toInt()
+    return landingSpot(targetMs, pictureMs, frameMsOf(second), isOwnFrame(second))
+}
+
+/**
+ * Fork: a jump to a key frame at [frameMs], a hair past it on the side the player comes from (it is at [currentMs]):
+ * then it stays on that very key frame.
+ */
+internal fun keyframeSeekMs(frameMs: Long, currentMs: Long): Long =
+    if (frameMs >= currentMs) (frameMs - 1L).coerceAtLeast(0L) else frameMs + 1L
+
+/** How far the film can be past the spot it started at (at up to twice the speed). */
+private fun playedAtMostMs(sinceMs: Long): Long = 1_500L + 2 * sinceMs
+
+/** Fork (24 Dec): for the check list: did the film start on the picture you saw? */
+internal fun startedOnPicture(startedAtMs: Long, pictureFrameMs: Long, sinceMs: Long, playing: Boolean): Boolean =
+    startedAtMs - pictureFrameMs in -1_000L..playedAtMostMs(if (playing) sinceMs else 0L)

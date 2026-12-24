@@ -67,7 +67,7 @@ private const val LogTag = "Player/SeekPreview"
 private const val PauseAfterMs = 250L
 
 /** Fork (12 Dec): letting go lands on the pause picture's own frame when it's at most this far from the finger. */
-private const val PauseLandWithinMs = 5_000L
+private const val PauseLandWithinMs = 10_000L
 
 private const val MaxPausePictures = 20
 
@@ -174,6 +174,9 @@ internal class SeekPreviewController(
 
     /** Fork: the exact time of the frame behind the saved picture at [second], when known. */
     fun frameMsOf(second: Int): Long? = fullSet?.frameMsOf(second)
+
+    /** Fork (24 Dec): the picture at [second] is a key frame of the playing file (not from the light copy). */
+    fun isOwnFrame(second: Int): Boolean = fullSet?.isOwnFrame(second) == true
 
     /** Fork (12 Dec): you let go; no new pictures until [landed]. Returns pictures still being made. */
     fun holdForLanding(): Int = fullSet?.holdForLanding() ?: 0
