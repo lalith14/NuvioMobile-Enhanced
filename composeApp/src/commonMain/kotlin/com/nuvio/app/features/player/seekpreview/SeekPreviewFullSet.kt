@@ -174,6 +174,17 @@ private const val CopyRecheckEvery = 60
 private const val RateLimitFirstWaitMs = 2_000L
 private const val RateLimitMaxWaitMs = 10_000L
 
+/** Fork (24 Dec, owner: "maybe slow a bit when it's warm"): while watching on a warm phone; dragging stays at full speed. */
+private const val WarmWorkers = 4
+private const val WarmHeavyWorkers = 2
+
+/** How many of [full] picture-makers a warm phone gets while you just watch. */
+internal fun warmLimit(full: Int): Int = when {
+    full > WarmWorkers -> WarmWorkers
+    full == HeavyVideoWorkers -> WarmHeavyWorkers
+    else -> full
+}
+
 /** Fork (11 Dec): picture-makers while dragging when iOS says the phone is hot. */
 private const val HotWorkers = 3
 
@@ -185,7 +196,7 @@ private const val HotWorkers = 3
  * 5 minutes, then every minute) by 1-2 "sweeper" picture-makers, then every 30 s, then it stops
  * (lean seek bar, 11 Dec: no background every-10-s pass). Every 10 s around your finger when you
  * drag. 4K films wait for a light copy; when hot, only drags make pictures. Up to 6 picture-makers (3 for 4K/HDR), 2 once the bar is covered unless
- * you're dragging, half when warm, 1 when hot; they wait (and hang up) when there's nothing to do.
+ * you're dragging, a third fewer when warm; they wait (and hang up) when there's nothing to do.
  * Key frames only, decoded on the video chip. Pauses while the video buffers, in the background, in
  * Low Power Mode, below 20% battery, when very hot, and on mobile data (unless "Seek-bar previews on
  * mobile data" is on). Files on the phone are always allowed.
@@ -1120,9 +1131,8 @@ internal class SeekPreviewFullSet(
     }
 
     /**
-     * Fork: how many picture-makers may work right now. 6 for 1080p, 3 for 4K/HDR (4 until known);
-     * 2 once the whole bar has a picture every minute (unless you're dragging); half when the phone
-     * is warm, 1 when hot. Logs each change with the reason.
+     * Fork: how many picture-makers may work right now. 6 for 1080p and light copies, 3 for 4K/HDR; on a warm
+     * phone 4 and 2 (full again while dragging); when hot only drags make pictures. Logs each change with the reason.
      */
     private fun workerLimit(): Int {
         val thermal = seekPreviewThermalLevel()
@@ -1166,8 +1176,8 @@ internal class SeekPreviewFullSet(
         val opening = SeekPreviewOpening.preparing
         if (opening) reasons += "opening screen"
         if (copySearching) reasons += "looking for a light copy"
-        // Fork (11 Dec, owner: as fast as possible): no slowing down once the bar is covered, after
-        // the server refused, or on a warm phone. The logs showed the seek bar uses only 5-12% of the
+        // Fork (11 Dec, owner: as fast as possible): no slowing down once the bar is covered or after
+        // the server refused; on a warm phone a little, never while dragging (24 Dec, his choice). The logs showed the seek bar uses only 5-12% of the
         // processor while 4K video uses 50-70%, and slowing it to 0-1 picture-makers froze the bar
         // (the same picture for 60 s of the bar) without cooling the phone. Only when iOS says "hot"
         // does it use at most half (3), still never 0; "very hot" stops it (blockedReason).
@@ -1187,6 +1197,7 @@ internal class SeekPreviewFullSet(
         }
         // Fork (11 Dec, lean seek bar): when iOS says hot, no background pictures; dragging still gets
         // $HotWorkers picture-makers, so the bar never freezes under your finger.
+        var warmNote: String? = null
         if (thermal >= 2 && !dragging && !opening) {
             limit = 0
             reasons += "phone is hot: background pictures stop, drags still work"
@@ -1194,11 +1205,16 @@ internal class SeekPreviewFullSet(
             limit = HotWorkers
             reasons += "phone is hot: $HotWorkers at a time while dragging"
         } else if (thermal >= 1) {
-            reasons += "phone ${thermalName(thermal)} (no slow-down)"
+            val full = limit
+            if (!dragging && !opening) limit = warmLimit(full)
+            reasons += "phone ${thermalName(thermal)}"
+            if (limit < full) warmNote = "$limit at a time instead of $full, full speed when you touch the bar"
         }
+        warmNote?.let { reasons += it }
         val note = "$limit picture-maker${if (limit == 1) "" else "s"} (${reasons.joinToString(", ")})"
         if (note != lastLimitNote) {
             lastLimitNote = note
+            warmNote?.let { ForkChecks.works(ForkCheck.WarmPictures, it) }
             InAppLogger.info(Tag, "using $note")
         }
         return limit

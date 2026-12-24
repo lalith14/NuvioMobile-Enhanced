@@ -2,6 +2,7 @@ package com.nuvio.app.features.player
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import com.nuvio.app.core.logging.ForkBattery
 import com.nuvio.app.core.logging.ForkCheck
 import com.nuvio.app.core.logging.ForkChecks
 import com.nuvio.app.core.logging.InAppLogger
@@ -63,6 +64,7 @@ internal fun PlayerScreenRuntime.BindEnergyLog() {
                 // Read once: it measures since the last time it was read.
                 val diagnostics = controller.diagnostics()
                 ForkPlayerJobs.judge(diagnostics)
+                ForkBattery.read(diagnostics, film = true)
                 val state = when {
                     snapshot.isLoading -> "loading"
                     snapshot.isPlaying -> "playing"
@@ -97,6 +99,7 @@ internal fun PlayerScreenRuntime.BindEnergyLog() {
 internal object ForkPlayerJobs {
     private val Jobs = Regex("small jobs in (\\d+) s: picture-in-picture told (\\d+)x, spare frames (\\d+), video details read (\\d+)x")
     private val Rests = Regex("download rested (\\d+)% of (\\d+) s, (\\d+) rests, (\\d+) stops to load")
+    private val TrackChanges = Regex("subtitles or sound changed (\\d+)x \\(stopped for it (\\d+)x\\), download rest (on|off)")
 
     fun judge(line: String?) {
         if (line == null) return
@@ -107,6 +110,11 @@ internal object ForkPlayerJobs {
                 "video details read ${perMinute(details)}x (was 60)"
             // The first 20 s of a film and an open info window read more, on purpose.
             if (perMinute(told) > 60 || perMinute(frames) > 45) ForkChecks.wrong(ForkCheck.PlayerJobs, note) else ForkChecks.works(ForkCheck.PlayerJobs, note)
+        }
+        TrackChanges.find(line)?.groupValues?.let { (_, changed, stopped, rest) ->
+            if (changed == "0") return@let
+            val note = "changed ${changed}x, the film waited for it ${stopped}x, download rest $rest"
+            if (rest == "on") ForkChecks.works(ForkCheck.SubtitleRest, note) else ForkChecks.look(ForkCheck.SubtitleRest, "$note (off for this file anyway, or after a real stop)")
         }
         Rests.find(line)?.groupValues?.drop(1)?.map { it.toInt() }?.let { (percent, seconds, rests, stops) ->
             if (seconds < 20) return@let

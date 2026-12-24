@@ -30,19 +30,25 @@ private val PlayerScreenRuntime.knownOriginalLanguage: String?
 internal val PlayerScreenRuntime.preferredAudioLanguageTargets: List<String>
     get() {
         val choice = SmartStreamSettingsRepository.state.value
+        val mine = ownAudioLanguages
+        if (!choice.smartSorting) return mine
+        val original = knownOriginalLanguage
+        return ForkLanguageChoice.audioOrder(ForkLanguageChoice.countsAsAnime(isAnimePlayback, original), original, mine, choice)
+    }
+
+/** Your own languages for the sound, before the title's rule. */
+private val PlayerScreenRuntime.ownAudioLanguages: List<String>
+    get() {
         // Fork (24 Dec): with smart sorting on, the language choice of the sort menu decides the sound too.
-        val chosenInMenu = choice.smartSorting
-        val original = if (chosenInMenu) knownOriginalLanguage else contentLanguage
-        val mine = resolvePreferredAudioLanguageTargets(
+        val chosenInMenu = SmartStreamSettingsRepository.state.value.smartSorting
+        return resolvePreferredAudioLanguageTargets(
             preferredAudioLanguage = playerSettingsUiState.preferredAudioLanguage.let {
                 if (chosenInMenu) SmartLanguageReader.ownLanguageSetting(it) else it
             },
             secondaryPreferredAudioLanguage = playerSettingsUiState.secondaryPreferredAudioLanguage,
             deviceLanguages = DeviceLanguagePreferences.preferredLanguageCodes(),
-            contentOriginalLanguage = original,
+            contentOriginalLanguage = if (chosenInMenu) knownOriginalLanguage else contentLanguage,
         )
-        if (!chosenInMenu) return mine
-        return ForkLanguageChoice.audioOrder(ForkLanguageChoice.countsAsAnime(isAnimePlayback, original), original, mine, choice)
     }
 
 internal data class AppliedAudioPreferences(
@@ -78,7 +84,7 @@ private fun PlayerScreenRuntime.logAudioOrder(targets: List<String>) {
         "Player/Audio",
         "sound: trying ${targets.joinToString(", ").ifEmpty { "the file's own choice" }} (" +
             (if (choice.smartSorting) {
-                "${ForkLanguageChoice.name(anime, original, targets.filter { it != original }, choice.dubsFirst, choice.animeDub)}; "
+                "${ForkLanguageChoice.name(anime, original, ownAudioLanguages, choice.dubsFirst, choice.animeDub)}; "
             } else {
                 ""
             }) + "made in ${original ?: "unknown"}), ${audioTracks.size} sound tracks so far",

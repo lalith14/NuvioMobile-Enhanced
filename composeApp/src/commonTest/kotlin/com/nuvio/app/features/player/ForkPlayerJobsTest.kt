@@ -26,6 +26,17 @@ class ForkPlayerJobsTest {
     }
 
     @Test
+    fun subtitlesDontStopTheRest() {
+        val changed = "small jobs in 30 s: picture-in-picture told 1x, spare frames 15, video details read 2x, download rested 40% of 26 s, " +
+            "1 rests, 0 stops to load, subtitles or sound changed 1x (stopped for it 1x), download rest "
+        ForkPlayerJobs.judge(changed + "on, iOS heat level: warm")
+        assertTrue("works         | Subtitles changed, the download still rests" in ForkChecks.report(), ForkChecks.report())
+        assertTrue("works         | Download fills, then rests" in ForkChecks.report(), ForkChecks.report())
+        ForkPlayerJobs.judge(changed + "off, iOS heat level: warm")
+        assertTrue("look at this  | Subtitles changed, the download still rests" in ForkChecks.report(), ForkChecks.report())
+    }
+
+    @Test
     fun theOldCountsAreWrong() {
         ForkPlayerJobs.judge(line(told = 120, frames = 60, rests = 0, stops = 1))
         val report = ForkChecks.report()

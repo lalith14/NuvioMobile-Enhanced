@@ -2340,6 +2340,7 @@ final class MPVPlayerViewController: UIViewController {
     func selectAudio(_ trackId: Int) {
         lastSelectedAudioTrackId = trackId
         guard mpv != nil else { return }
+        forkNoteTrackChange()
         setIntProperty("aid", Int64(trackId))
     }
 
@@ -2354,6 +2355,7 @@ final class MPVPlayerViewController: UIViewController {
     func selectSubtitle(_ trackId: Int) {
         lastSelectedSubtitleTrackId = trackId
         guard mpv != nil else { return }
+        forkNoteTrackChange()
         if trackId < 0 {
             setStringProperty("sid", "no")
         } else {
@@ -3608,6 +3610,9 @@ final class MPVPlayerViewController: UIViewController {
     private var downloadResting = false
     private var downloadWasLoading = false
     private var downloadLastSeekAt: CFTimeInterval = 0
+    private var downloadTrackChangeAt: CFTimeInterval = 0
+    private var downloadTrackChanges = 0
+    private var downloadTrackStops = 0
     private var forkJobsSince: CFTimeInterval = CACurrentMediaTime()
 
     private func forkStartDownloadRest() {
@@ -3648,6 +3653,16 @@ final class MPVPlayerViewController: UIViewController {
         }
     }
 
+    /// Fork (24 Dec): another subtitle or sound makes the player read back a bit, so the film can wait a moment. That
+    /// isn't a slow connection: the download goes on resting.
+    private func forkNoteTrackChange() {
+        mpvQueue.async { [weak self] in
+            guard let self else { return }
+            self.downloadTrackChangeAt = CACurrentMediaTime()
+            if self.downloadPlayedInAll > 10 { self.downloadTrackChanges += 1 }
+        }
+    }
+
     /// Fork: on the player's queue, 4 times a second.
     private func forkNoteDownload(playing: Bool, seeking: Bool, loading: Bool, speed: Int64, ahead: Double) {
         let now = CACurrentMediaTime()
@@ -3665,8 +3680,19 @@ final class MPVPlayerViewController: UIViewController {
             downloadResting = resting
         }
         if loading && !downloadWasLoading && downloadPlayedInAll > 10 && now - downloadLastSeekAt > 10 {
-            downloadStops += 1
-            if downloadRestOn {
+            let trackChange = now - downloadTrackChangeAt <= 10
+            if trackChange {
+                downloadTrackStops += 1
+                if downloadRestOn {
+                    InAppLogBridge.shared.info(
+                        tag: "Player/Energy",
+                        message: "the film waits for the new subtitle or sound: the download goes on resting afterwards"
+                    )
+                }
+            } else {
+                downloadStops += 1
+            }
+            if downloadRestOn && !trackChange {
                 downloadRestOn = false
                 checkError(mpv_set_property_string(mpv, "demuxer-hysteresis-secs", "0"))
                 InAppLogBridge.shared.warn(
@@ -3690,11 +3716,15 @@ final class MPVPlayerViewController: UIViewController {
         let played = downloadPlayedSeconds
         let percent = played > 0 ? Int(min(100, downloadRestedSeconds / played * 100)) : 0
         let note = "small jobs in \(seconds) s: picture-in-picture told \(told)x, spare frames \(frames), video details read \(reads)x, " +
-            "download rested \(percent)% of \(Int(played)) s, \(downloadRests) rests, \(downloadStops) stops to load"
+            "download rested \(percent)% of \(Int(played)) s, \(downloadRests) rests, \(downloadStops) stops to load, " +
+            "subtitles or sound changed \(downloadTrackChanges)x (stopped for it \(downloadTrackStops)x), " +
+            "download rest \(downloadRestOn ? "on" : "off")"
         downloadPlayedSeconds = 0
         downloadRestedSeconds = 0
         downloadRests = 0
         downloadStops = 0
+        downloadTrackChanges = 0
+        downloadTrackStops = 0
         return note
     }
 

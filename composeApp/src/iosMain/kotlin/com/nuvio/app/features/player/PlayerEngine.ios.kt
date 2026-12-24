@@ -27,6 +27,8 @@ import androidx.compose.ui.interop.UIKitViewController
 import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import co.touchlab.kermit.Logger
+import com.nuvio.app.core.logging.ForkCheck
+import com.nuvio.app.core.logging.ForkChecks
 import com.nuvio.app.core.logging.InAppLogger
 import com.nuvio.app.core.ui.collectAfterPlayback
 import com.nuvio.app.core.ui.trimImageMemoryForPlayback
@@ -142,6 +144,9 @@ actual fun PlatformPlayerSurface(
     LaunchedEffect(bridge, motionSmoothingActive) {
         bridge.setMotionInterpolation(motionSmoothingActive)
     }
+
+    // Fork (24 Dec): the player's list of subtitles is read a moment later; until then what was asked for counts.
+    val subtitleAsked = remember(bridge) { ForkSubtitleAsked { kotlin.time.Clock.System.now().toEpochMilliseconds() } }
 
     val controller = remember(bridge) {
         object : PlayerEngineController, PlayerSystemControlSource {
@@ -302,6 +307,20 @@ actual fun PlatformPlayerSurface(
                 return tracks
             }
 
+            private fun withWhatIsReallyOn(tracks: List<SubtitleTrack>): List<SubtitleTrack> {
+                val reported = tracks.firstOrNull { it.isSelected }?.index ?: -1
+                val on = subtitleAsked.selected(reported, tracks.size)
+                subtitleAsked.takeOutcome()?.let { outcome ->
+                    InAppLogger.info("Player/iOS", "subtitles: ${outcome.note}")
+                    if (outcome.right) {
+                        ForkChecks.works(ForkCheck.SubtitleMenu, outcome.note)
+                    } else {
+                        ForkChecks.wrong(ForkCheck.SubtitleMenu, outcome.note)
+                    }
+                }
+                return if (on == reported) tracks else tracks.map { it.copy(isSelected = it.index == on) }
+            }
+
             override fun getSubtitleTracks(): List<SubtitleTrack> {
                 val count = bridge.getSubtitleTrackCount()
                 val tracks = (0 until count).map { i ->
@@ -328,7 +347,7 @@ actual fun PlatformPlayerSurface(
                     forkLastSubtitleTrackCount = tracks.size
                     InAppLogger.debug("Player/iOS", "getSubtitleTracks count=${tracks.size}")
                 }
-                return tracks
+                return withWhatIsReallyOn(tracks)
             }
 
             override fun selectAudioTrack(index: Int) {
@@ -375,6 +394,7 @@ actual fun PlatformPlayerSurface(
             override fun selectSubtitleTrack(index: Int) {
                 InAppLogger.info("Player/iOS", "select subtitle track index=$index")
                 if (index < 0) {
+                    subtitleAsked.ask(-1)
                     bridge.selectSubtitleTrack(-1) // disable
                 } else {
                     val count = bridge.getSubtitleTrackCount()
@@ -399,6 +419,7 @@ actual fun PlatformPlayerSurface(
 
                     if (trackId != null) {
                         InAppLogger.debug("Player/iOS", "select subtitle track mpvId=$trackId")
+                        subtitleAsked.ask(index)
                         bridge.selectSubtitleTrack(trackId)
                     } else {
                         InAppLogger.warn("Player/iOS", "select subtitle track failed to resolve index=$index")
@@ -409,11 +430,13 @@ actual fun PlatformPlayerSurface(
             override fun setSubtitleUri(url: String) {
                 Logger.d(TAG) { "setSubtitleUri: $url" }
                 InAppLogger.info("Player/iOS", "setSubtitleUri url=${InAppLogger.redactUrl(url)}")
+                subtitleAsked.forget()
                 bridge.setSubtitleUrl(url)
             }
 
             override fun clearExternalSubtitle() {
                 InAppLogger.info("Player/iOS", "clear external subtitle")
+                subtitleAsked.forget()
                 bridge.clearExternalSubtitle()
             }
 
@@ -442,6 +465,7 @@ actual fun PlatformPlayerSurface(
                     }
                 }
                 InAppLogger.debug("Player/iOS", "clear external subtitle select mpvId=$trackId")
+                subtitleAsked.ask(trackIndex)
                 bridge.clearExternalSubtitleAndSelect(trackId)
             }
 
@@ -545,6 +569,7 @@ actual fun PlatformPlayerSurface(
                 "subtitles=${externalSubtitles.size} headers=${InAppLogger.headerKeys(sanitizePlaybackHeaders(sourceHeaders))} " +
                 "hwdec=${latestPlayerSettings.value.iosHardwareDecoderMode.mpvValue} toneMapping=${latestPlayerSettings.value.iosToneMappingMode.mpvValue}",
         )
+        subtitleAsked.forget()
         val loadSettings = latestPlayerSettings.value
         bridge.applyIosVideoOutputSettings(
             loadSettings,

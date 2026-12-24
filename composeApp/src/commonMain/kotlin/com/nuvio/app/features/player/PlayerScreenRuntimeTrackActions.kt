@@ -1,5 +1,7 @@
 package com.nuvio.app.features.player
 
+import com.nuvio.app.isIos
+
 internal val PlayerScreenRuntime.subtitleStyle: SubtitleStyleState
     get() = playerSettingsUiState.subtitleStyle
 
@@ -178,6 +180,8 @@ internal fun PlayerScreenRuntime.refreshTracks() {
     if (selectedAudio != null) selectedAudioIndex = selectedAudio.index
     val selectedSub = subtitleTracks.firstOrNull { it.isSelected }
     if (selectedSub != null && !useCustomSubtitles) selectedSubtitleIndex = selectedSub.index
+    // Fork (24 Dec): nothing is on in the player, so the menu says so too.
+    if (isIos && selectedSub == null && subtitleTracks.isNotEmpty() && !useCustomSubtitles) selectedSubtitleIndex = -1
     if (!playbackSnapshot.isLoading) {
         hasScannedTextTracksOnce = true
     }

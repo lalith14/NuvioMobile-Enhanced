@@ -409,6 +409,8 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
                     },
                     onSnapshot = { snapshot ->
                         if (!active.value || !updatePlaybackSnapshot(snapshot, playbackKey)) return@PlatformPlayerSurface
+                        // Fork (24 Dec): a message clip instead of the film: the same file's other link.
+                        if (forkLeaveMessageClip(snapshot.durationMs)) return@PlatformPlayerSurface
                         checkAutoSubtitleRewindWatermark(snapshot.positionMs)
                         refreshAudioTracksIfChanged()
                         if (!snapshot.isLoading && !openingHold && !openingAwaitingMotion) initialLoadCompleted = true

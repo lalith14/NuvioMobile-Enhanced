@@ -87,6 +87,7 @@ internal object ForkBrowsingPower {
             "$heat | no film open, on ${pages.joinToString(", ")} | ${reading ?: "no reading on this phone"} | " +
                 "Home redrew itself $pageDraws times in $seconds s",
         )
+        ForkBattery.read(reading, film = false)
         val percent = reading?.let { Processor.find(it) }?.groupValues?.get(1)?.toIntOrNull()
         when {
             percent == null -> ForkChecks.look(ForkCheck.BrowsingPower, "no processor figure in the line")

@@ -26,6 +26,11 @@ internal enum class ForkCheck(val title: String) {
     BrowsingPower("Power line for browsing"),
     CopySooner("Seek bar finds the light copy sooner"),
     CopyRemembered("Light copy remembered"),
+    WarmPictures("Seek bar pictures slower while the phone is warm"),
+    SubtitleMenu("Subtitle menu shows what's really on"),
+    SubtitleRest("Subtitles changed, the download still rests"),
+    MessageClip("Message clip instead of the film: other link"),
+    BatteryUse("Real battery use an hour"),
 }
 
 internal object ForkChecks {
