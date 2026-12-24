@@ -3716,16 +3716,16 @@ final class MPVPlayerViewController: UIViewController {
         let played = downloadPlayedSeconds
         let percent = played > 0 ? Int(min(100, downloadRestedSeconds / played * 100)) : 0
         let note = "small jobs in \(seconds) s: picture-in-picture told \(told)x, spare frames \(frames), video details read \(reads)x, " +
-            "download rested \(percent)% of \(Int(played)) s, \(downloadRests) rests, \(downloadStops) stops to load, " +
-            "subtitles or sound changed \(downloadTrackChanges)x (stopped for it \(downloadTrackStops)x), " +
-            "download rest \(downloadRestOn ? "on" : "off")"
+            "download rested \(percent)% of \(Int(played)) s, \(downloadRests) rests, \(downloadStops) stops to load"
+        let restNow = downloadRestOn ? "on" : "off"
+        let tracksNote = ", subtitles or sound changed \(downloadTrackChanges)x (stopped for it \(downloadTrackStops)x), download rest \(restNow)"
         downloadPlayedSeconds = 0
         downloadRestedSeconds = 0
         downloadRests = 0
         downloadStops = 0
         downloadTrackChanges = 0
         downloadTrackStops = 0
-        return note
+        return note + tracksNote
     }
 
     private func setVideoEqualizer(_ name: String, _ value: Int) {
