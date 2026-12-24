@@ -38,6 +38,7 @@ import com.nuvio.app.core.logging.ForkCheck
 import com.nuvio.app.core.logging.ForkChecks
 import com.nuvio.app.core.logging.InAppLogLevel
 import com.nuvio.app.core.logging.InAppLogger
+import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.core.ui.smooth.SmoothnessPlatform
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.settings_advanced_debugging_clear_logs
@@ -143,7 +144,8 @@ private fun DebugLogsSection(isTablet: Boolean) {
                     clipboardManager.setText(
                         AnnotatedString(copiedEntries.joinToString(separator = "\n") { it.line } + "\n\n$note\n${ForkChecks.report()}"),
                     )
-                    InAppLogger.info("Logs", note)
+                    // No line in the log about it: that made the number go up with every tap. This says it worked.
+                    NuvioToastController.show("Copied ${copiedEntries.size} lines")
                 },
             )
             SettingsGroupDivider(isTablet = isTablet)
