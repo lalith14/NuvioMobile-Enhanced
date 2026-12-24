@@ -78,7 +78,7 @@ private fun PlayerScreenRuntime.logAudioOrder(targets: List<String>) {
         "Player/Audio",
         "sound: trying ${targets.joinToString(", ").ifEmpty { "the file's own choice" }} (" +
             (if (choice.smartSorting) {
-                "${if (anime) "anime" else "film or series"} on ${ForkLanguageChoice.name(anime, choice.dubsFirst, choice.animeDub)}, "
+                "${ForkLanguageChoice.name(anime, original, targets.filter { it != original }, choice.dubsFirst, choice.animeDub)}; "
             } else {
                 ""
             }) + "made in ${original ?: "unknown"}), ${audioTracks.size} sound tracks so far",

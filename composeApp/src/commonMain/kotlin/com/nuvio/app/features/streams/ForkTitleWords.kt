@@ -60,6 +60,31 @@ internal class ForkTitleWords(names: List<String>, val originalLanguage: String?
         return longer
     }
 
+    private val longWords: Set<String> =
+        names.flatMap(::plainWords).filterTo(HashSet()) { it.length >= 3 }
+    private val initials: Set<String> = names.firstOrNull().orEmpty().let { name ->
+        val all = withoutApostrophes(name.lowercase()).split(notWord).filter { it.isNotEmpty() }
+        setOf(all.joinToString("") { it.take(1) }, titleWords.joinToString("") { it.take(1) }).filterTo(HashSet()) { it.length >= 2 }
+    }
+
+    /**
+     * Fork (24 Dec): true when a word of the title (or its initials, "TWD") stands in one of the file's names, false
+     * when there are names but none has any of it, null when there's no name to go by ("S01E01.mkv").
+     */
+    fun isNamedIn(texts: String): Boolean? {
+        if (longWords.isEmpty()) return null
+        var hasName = false
+        withoutApostrophes(texts.lowercase()).lineSequence().forEach { line ->
+            val marker = markerIn(line) ?: return@forEach
+            val name = plainWords(line.substring(0, marker.range.first).replace(inBrackets, " "))
+            if (name.isEmpty()) return@forEach
+            hasName = true
+            val together = line.filter(Char::isLetterOrDigit)
+            if (longWords.any { it in together } || name.any { it in initials }) return true
+        }
+        return if (hasName) false else null
+    }
+
     companion object {
         private val episodeMarker = Regex("s\\d{1,2}[ ._-]?e\\d{1,3}(?![a-z0-9])")
         private val inBrackets = Regex("\\[[^\\]]*]|\\([^)]*\\)|\\{[^}]*}")
@@ -71,8 +96,10 @@ internal class ForkTitleWords(names: List<String>, val originalLanguage: String?
         private fun plainWords(text: String): List<String> = withoutApostrophes(text.lowercase()).split(notWord)
             .filter { it.isNotEmpty() && it !in fillers && !it.all(Char::isDigit) }
 
-        val None = ForkTitleWords(emptyList(), null)
         private val notWord = Regex("[^\\p{L}\\p{N}]+")
+
+        // After the patterns above: making it uses them.
+        val None = ForkTitleWords(emptyList(), null)
 
         private val marker = Regex(
             "(19\\d\\d|20\\d\\d|s\\d{1,2} ?e\\d{1,3}|s\\d{1,2}|\\d{1,2}x\\d{2}|2160p|1080p|1080i|720p|576p|480p|4k|uhd)(?![a-z0-9])",

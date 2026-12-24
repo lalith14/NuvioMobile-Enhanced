@@ -85,6 +85,9 @@ internal object SmartStreamRanking {
     private const val BINGE_GROUP_BONUS = 25.0
     private const val HEAVY_4K_MBPS = 40.0
 
+    /** Fork (24 Dec): a file with this many languages is the streaming shop's own, not one made for another country. */
+    private const val ShopLanguages = 8
+
     val dispatcher: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1)
 
     fun runtimeSeconds(isEpisode: Boolean): Int = if (isEpisode) 45 * 60 else 120 * 60
@@ -388,13 +391,18 @@ internal object SmartStreamRanking {
     }
 
     /**
-     * Fork (22 Dec, new rules 24 Dec): language points. On "Original" the title's own language comes first (34
-     * when it's one of your languages, 32 when not); a dub gets 6 (your first language) down to 2. On "My
-     * language" it turns around for titles not in your languages: your first language 30, the second 22, others
-     * 12, the original 8. Anime has its own choice: the original or the English dub, never another dub.
-     * A file with several languages counts as its best one, 1 to 5 less when it has languages you don't need.
-     * "MULTi" / "Dual audio" without a list almost always has the original: 4 less than a stated one. No
-     * language written counts as the original (1 less). Only other languages: -45.
+     * Fork (22 Dec, new rules 24 Dec): language points, by [ForkLanguageRule].
+     * - Made in English or one of your languages: that language 34, another of yours -10 and less.
+     * - Foreign and anime: the one the button is on (original or English) 32, the other one -10, any other dub last.
+     * - Malayalam, Hindi, Telugu...: Tamil 34, the original -20, English -26, other dubs last.
+     * The gaps are wide on purpose: a proper file in the right language wins from a prettier one in another (4K HDR
+     * against 1080p is some 30 to 45 points).
+     * A file with several languages counts as its best one, 1 to 5 less when it has languages you don't need. For a
+     * title made in English 8 to 12 less: a file made for France or Italy (owner, 24 Dec: Breaking Bad, Chernobyl).
+     * Not so for a trusted group's copy or one with 8 languages or more: that's the shop's own file.
+     * "MULTi" / "Dual audio" without a list almost always has the original: 4 less than a stated one (10 for a title
+     * made in English). No language written counts as the original (1 less). Only other languages: -90 (-45 when the title's
+     * own language isn't known).
      */
     internal fun languageScore(languages: SmartStreamLanguages, target: SmartTarget): Double =
         languageParts(languages, target).first
@@ -403,20 +411,32 @@ internal object SmartStreamRanking {
         val preferred = target.languages
         val primary = preferred.firstOrNull()
         val original = target.originalLanguage
-        val foreign = original != null && original !in preferred
-        val dubsWin = target.dubsFirst && foreign
+        val rule = ForkLanguageChoice.rule(target.anime, original, preferred)
+        val home = ForkLanguageChoice.indianHome(preferred)
+        val madeInEnglish = rule == ForkLanguageRule.OWN && original == "en"
         fun weight(code: String): Double? = when {
             // Anime: the original or the English dub, whatever your languages are.
             target.anime -> when (code) {
-                original ?: "ja" -> if (target.animeDub) 8.0 else 32.0
-                "en" -> if (target.animeDub) 30.0 else 6.0
+                original ?: "ja" -> if (target.animeDub) -10.0 else 32.0
+                "en" -> if (target.animeDub) 32.0 else -10.0
                 else -> null
             }
-            code == original -> if (!foreign) 34.0 else if (dubsWin) 8.0 else 32.0
-            original != null && !dubsWin -> when (code) {
-                primary -> 6.0
-                target.secondChoice -> 4.0
-                in preferred -> 2.0
+            rule == ForkLanguageRule.INDIAN -> when (code) {
+                home -> 34.0
+                original -> -20.0
+                "en" -> -26.0
+                else -> null
+            }
+            rule == ForkLanguageRule.FOREIGN -> when (code) {
+                original -> if (target.dubsFirst) -10.0 else 32.0
+                "en" -> if (target.dubsFirst) 32.0 else -10.0
+                else -> null
+            }
+            code == original -> 34.0
+            original != null -> when (code) {
+                primary -> -10.0
+                target.secondChoice -> -12.0
+                in preferred -> -14.0
                 else -> null
             }
             code == primary -> 30.0
@@ -429,7 +449,7 @@ internal object SmartStreamRanking {
         val has = buildMap {
             written.forEach { put(it, 0.0) }
             if (languages.multiAudio && written.size < 2) {
-                if (original != null && original !in written) put(original, 4.0)
+                if (original != null && original !in written) put(original, if (madeInEnglish && !trusted) 10.0 else 4.0)
                 // Dual audio of a foreign title is nearly always original + English.
                 if (original != null && original != "en" && "en" !in written && written.isEmpty()) put("en", 4.0)
                 if (original == null && primary != null && primary !in written) put(primary, 8.0)
@@ -441,7 +461,13 @@ internal object SmartStreamRanking {
         val best = has.mapNotNull { (code, off) -> weight(code)?.let { it - off } }.maxOrNull()
         val extra = if (written.size > 1 && written.any { it !in preferred && it != original && !(target.anime && it == "en") }) {
             // A trusted group's copy with every language is the shop's own file; others are mostly made for that other language.
-            if (trusted) 1.0 else if (written.first() !in preferred && written.first() != original) 5.0 else 3.0
+            val otherFirst = written.first() !in preferred && written.first() != original
+            when {
+                trusted || (madeInEnglish && written.size >= ShopLanguages) -> 1.0
+                madeInEnglish -> if (otherFirst) 12.0 else 8.0
+                otherFirst -> 5.0
+                else -> 3.0
+            }
         } else 0.0
         val label = when {
             written.isEmpty() && languages.multiAudio -> "multi (not listed)"
@@ -450,7 +476,7 @@ internal object SmartStreamRanking {
         }
         return when {
             best != null -> (best - extra) to label
-            has.isNotEmpty() && primary != null -> -45.0 to label
+            has.isNotEmpty() && primary != null -> (if (rule == ForkLanguageRule.UNKNOWN) -45.0 else -90.0) to label
             else -> 0.0 to label
         }
     }
@@ -530,10 +556,11 @@ internal object SmartStreamRanking {
         val bingeGroup = preferredBingeGroup?.trim()?.takeIf { it.isNotEmpty() }
         val runtime = runtimeSeconds(isEpisode)
         val target = target(device, settings)
+        val strangers = lookForStrangers(streams.map { SmartStreamQuality.cached(it) }, target)
         val ranked = streams
             .filter { it.isSelectableForPlayback(debridEnabled) }
             .mapIndexed { index, stream ->
-                val info = SmartStreamQuality.cached(stream)
+                val info = SmartStreamQuality.cached(stream).withoutTitle(strangers)
                 val bingeBonus = if (bingeGroup != null && stream.behaviorHints.bingeGroup == bingeGroup) BINGE_GROUP_BONUS else 0.0
                 SmartRankedStream(stream, info, score(info, device, target, runtime, ForkBadSources.kindOf(stream)) + bingeBonus, index)
             }
@@ -573,6 +600,21 @@ internal object SmartStreamRanking {
         if (read > 0) InAppLogger.info("Streams/Sort", "read $read file names in ${start.elapsedNow().inWholeMilliseconds} ms")
     }
 
+    /**
+     * Fork (24 Dec): true when nearly all files carry the title's name: then one without any of it is another show
+     * ("The Calling" stood first under The Walking Dead). Only for titles made in English: others are often listed
+     * under their original name, which the app doesn't know.
+     */
+    private fun lookForStrangers(infos: List<SmartStreamInfo>, target: SmartTarget): Boolean {
+        if (target.originalLanguage != "en") return false
+        val named = infos.count { it.namesTitle == true }
+        val without = infos.count { it.namesTitle == false }
+        return named >= 5 && without > 0 && named >= 4 * without
+    }
+
+    private fun SmartStreamInfo.withoutTitle(strangers: Boolean): SmartStreamInfo =
+        if (strangers && namesTitle == false && !otherTitle) copy(otherTitle = true) else this
+
     fun compute(
         listState: StreamsUiState,
         allState: StreamsUiState,
@@ -585,7 +627,8 @@ internal object SmartStreamRanking {
     ): SmartStreamsResult {
         val runtime = runtimeSeconds(isEpisode)
         val target = aim ?: target(device, settings)
-        fun infoOf(stream: StreamItem): SmartStreamInfo = SmartStreamQuality.cached(stream)
+        val strangers = lookForStrangers(allState.groups.flatMap { it.streams }.map { SmartStreamQuality.cached(it) }, target)
+        fun infoOf(stream: StreamItem): SmartStreamInfo = SmartStreamQuality.cached(stream).withoutTitle(strangers)
 
         val candidates = allState.groups.flatMap { it.streams }
             .filter { it.isSelectableForPlayback(debridEnabled) }
@@ -680,6 +723,11 @@ internal object SmartStreamRanking {
         if (settings.sortMode == SmartSortMode.BEST_MATCH) {
             if (first.info.isLowQuality && cards.any { !it.info.isLowQuality }) {
                 ForkChecks.wrong(ForkCheck.Sorting, "a junk file is first of ${cards.size}: ${name(first.info)} (${first.info.junkReason})")
+            } else if (first.info.namesTitle == false && cards.any { it.info.namesTitle == true }) {
+                ForkChecks.look(
+                    ForkCheck.Sorting,
+                    "the first of ${cards.size} doesn't have the title in its name: ${forkFileName(first.stream) ?: first.stream.title?.lineSequence()?.firstOrNull()}",
+                )
             } else {
                 ForkChecks.works(ForkCheck.Sorting, "first of ${cards.size}: ${name(first.info)}, ${first.score.roundToInt()} points")
             }
@@ -695,7 +743,7 @@ internal object SmartStreamRanking {
         if (settings.sortMode == SmartSortMode.BEST_MATCH) {
             val wanted = ForkLanguageChoice.audioOrder(target.anime, target.originalLanguage, target.languages, settings).firstOrNull()
             val codes = first.info.languages.codes
-            val note = "${ForkLanguageChoice.name(target.anime, target.dubsFirst, target.animeDub)} (wants ${wanted ?: "nothing special"}), " +
+            val note = "${languageRuleWords(target)} (made in ${target.originalLanguage ?: "unknown"}, wants ${wanted ?: "nothing special"}), " +
                 "the first file has ${codes.joinToString("+").ifEmpty { "no language written" }}"
             if (wanted == null || codes.isEmpty() || wanted in codes || first.info.languages.multiAudio) {
                 ForkChecks.works(ForkCheck.LanguageList, note)
@@ -704,6 +752,9 @@ internal object SmartStreamRanking {
             }
         }
     }
+
+    private fun languageRuleWords(target: SmartTarget): String =
+        ForkLanguageChoice.name(target.anime, target.originalLanguage, target.languages, target.dubsFirst, target.animeDub)
 
     private var lastSortLog: String? = null
     private var lastJunkLog: String? = null
@@ -739,7 +790,7 @@ internal object SmartStreamRanking {
         }
         val line = "device: ${target.deviceNote}; languages ${target.languages.joinToString(",").ifEmpty { "none" }}" +
             " (second choice ${target.secondChoice ?: "none"}), title's language ${target.originalLanguage ?: "unknown"}, " +
-            "${if (target.anime) "anime" else "film or series"}: ${ForkLanguageChoice.name(target.anime, target.dubsFirst, target.animeDub)}, " +
+            "${languageRuleWords(target)}, " +
             "speed ${target.connectionMbps?.let { "${it.toInt()} Mbps" } ?: "not measured yet"}, " +
             "length ${target.runtimeSeconds?.let { "${it / 60} min" } ?: "unknown (${runtime / 60} min assumed)"}; " +
             "${sorted.size} streams" + (if (duplicatesHidden > 0) " ($duplicatesHidden duplicates hidden)" else "") + "; the top ${top.size}:"

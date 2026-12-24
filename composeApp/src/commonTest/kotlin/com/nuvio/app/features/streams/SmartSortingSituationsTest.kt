@@ -832,6 +832,86 @@ class SmartSortingSituationsTest {
                     "1080p.WEB-DL.DDP5.1.H.264-FLUX @7",
                 ),
             ),
+            // The owner's recordings and log of 24 Dec.
+            Situation(
+                "The Walking Dead: another show first in the list",
+                listOf(
+                    "=The.Walking.Dead.S01E01.1080p.BluRay.x265.HEVC-MZABI.mkv @3",
+                    "=The Walking Dead S01E01 Days Gone Bye 1080p DSNP WEB-DL DDP5 1 H 264-FLUX.mkv @4.13",
+                    "=The.Walking.Dead.S01E01.Days.Gone.1080p.AMZN.WEB-DL.DD5.1.H265-SiGMA.mkv @1.6",
+                    "=TWD.S01E01.1080p.WEB-DL.DDP5.1.H.264-ABC.mkv @3",
+                    "=The.Walking.Dead.S01E01.720p.BluRay.x264-ABD.mkv @1.5",
+                    "=The.Calling.S01E01.2160p.PCOK.WEB-DL.x265.8bit.SDR.DDP5.1-GGEZ.mkv @4.94",
+                ),
+                minutes = 67,
+                episode = true,
+                title = "The Walking Dead",
+            ),
+            Situation(
+                "Breaking Bad: the shop's own copy, then English, then copies made for France",
+                listOf(
+                    "=Glass Harbour S04E02 2160p NF WEB-DL ENG ITA SPA FRE GER POR JPN KOR RUS CHI DDP5 1 H 265-ABC.mkv @5.4",
+                    "=Glass.Harbour.S04E02.1080p.WEB-DL.DDP5.1.H.265-ABD.mkv @3.5",
+                    "=Glass.Harbour.S04E02.1080p.MULTi.VFI.WEB-DL.DDP5.1.H.265-ABE.mkv @3.5",
+                ),
+                minutes = 47,
+                episode = true,
+            ),
+            Situation(
+                "Chernobyl: English before Italian + English and MULTi of the same quality",
+                listOf(
+                    "=Glass.Harbour.S01E01.2160p.UHD.BluRay.x265.10bit.HDR.DTS-HD.MA.5.1-ABC.mkv @12",
+                    "=Glass.Harbour.S01E01.MULTi.HDR.2160p.BluRay.x265-ABD.mkv @12",
+                    "=Glass.Harbour.S01E01.ITA.ENG.UHDrip.BluRay.HDR.HEVC.2160p-ABE.mkv @12",
+                ),
+                minutes = 59,
+                episode = true,
+            ),
+            Situation(
+                "Korean series, Original",
+                listOf(
+                    "1080p.WEB-DL.KOREAN.DDP5.1.H.264-ABC @5",
+                    "1080p.WEB-DL.KOR.ENG.DDP5.1.H.264-ABD @5",
+                    "1080p.WEB-DL.ENGLISH.DDP5.1.H.264-ABE @5",
+                    "2160p.WEB-DL.TAMIL.DDP5.1.HDR.H.265-ABF @14",
+                    "2160p.WEB-DL.FRENCH.DDP5.1.HDR.H.265-ABG @14",
+                ),
+                original = "ko",
+            ),
+            Situation(
+                "Korean series, English",
+                listOf(
+                    "1080p.WEB-DL.ENGLISH.DDP5.1.H.264-ABE @5",
+                    "1080p.WEB-DL.KOR.ENG.DDP5.1.H.264-ABD @5.2",
+                    "1080p.WEB-DL.KOREAN.DDP5.1.H.264-ABC @5",
+                    "1080p.WEB-DL.TAMIL.DDP5.1.H.264-ABF @5",
+                ),
+                original = "ko",
+                settings = SmartStreamSettings(dubsFirst = true),
+            ),
+            Situation(
+                "Malayalam film: Tamil first, even against the original in 4K",
+                listOf(
+                    "1080p.WEB-DL.TAMIL.DDP5.1.H.264-ABC @3",
+                    "1080p.WEB-DL.TAM.TEL.HIN.MAL.KAN.DDP5.1.H.264-ABD @3",
+                    "2160p.WEB-DL.MALAYALAM.DDP5.1.HDR.H.265-ABE @15",
+                    "1080p.WEB-DL.DDP5.1.H.264-ABG @5",
+                    "2160p.WEB-DL.HINDI.DDP5.1.HDR.H.265-ABF @15",
+                ),
+                minutes = 150,
+                original = "ml",
+            ),
+            Situation(
+                "Hindi film without Tamil: the original, whatever the button is on",
+                listOf(
+                    "1080p.WEB-DL.HINDI.DDP5.1.H.264-ABC @5",
+                    "1080p.WEB-DL.ENGLISH.DDP5.1.H.264-ABD @5",
+                    "2160p.WEB-DL.TELUGU.DDP5.1.HDR.H.265-ABE @15",
+                ),
+                minutes = 150,
+                original = "hi",
+                settings = SmartStreamSettings(dubsFirst = true),
+            ),
             Situation(
                 "multi without a list",
                 listOf(

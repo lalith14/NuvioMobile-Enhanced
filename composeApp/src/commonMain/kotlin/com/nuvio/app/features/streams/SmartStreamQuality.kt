@@ -62,6 +62,8 @@ internal data class SmartStreamInfo(
     val highFrameRate: Boolean = false,
     /** Fork (22 Dec): the file's name is a longer title ("Your Friends and Neighbors" listed under Friends). */
     val otherTitle: Boolean = false,
+    /** Fork (24 Dec): whether any of the title's words is in the file's name; null when it can't be said. */
+    val namesTitle: Boolean? = null,
     /** Fork (22 Dec): the release group, when it's a known good or a known poor one. */
     val group: ForkReleaseGroup? = null,
     /** Fork (24 Dec): what the soundtracks probably take (Mbps). */
@@ -76,7 +78,10 @@ internal data class SmartStreamInfo(
         codec?.takeIf { it != SmartCodec.OTHER }?.label,
         hdr?.label,
         instantLabel?.takeIf { instant == SmartInstant.YES },
-        languages.codes.takeIf { it.isNotEmpty() }?.joinToString("/") { it.uppercase() },
+        languages.codes.takeIf { it.isNotEmpty() }?.let { codes ->
+            // Fork (24 Dec): "EN + 21 more" instead of a line full of codes.
+            if (codes.size <= 3) codes.joinToString("/") { it.uppercase() } else "${(if ("en" in codes) "en" else codes.first()).uppercase()} + ${codes.size - 1} more"
+        },
         sizeBytes?.let(::formatSmartSize),
     ).joinToString(" · ")
 }
@@ -231,6 +236,7 @@ internal object SmartStreamQuality {
             imax = imaxWord.containsMatchIn(text),
             highFrameRate = highFps.containsMatchIn(text),
             otherTitle = title.isAnotherSeries(ownTexts),
+            namesTitle = title.isNamedIn(ownTexts),
             group = group,
             soundMbps = ForkPicture.soundMbps(text, languages.codes.size),
             special = ForkSpecial.read(details, ownName(stream, title), ownTexts),

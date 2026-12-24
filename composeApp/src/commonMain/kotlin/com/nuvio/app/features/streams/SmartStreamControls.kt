@@ -81,20 +81,22 @@ internal data class SmartStreamsState(
     val result: SmartStreamsResult?,
     val settings: SmartStreamSettings,
     val device: SmartDeviceProfile,
-    /** Fork (24 Dec): the language button; null when both choices would give the same list and sound. */
+    /** Fork (24 Dec): the language button; null when this title has no choice (see [ForkLanguageRule]). */
     val language: ForkLanguageButton? = null,
 )
 
-/** Fork (24 Dec): what the language button offers for this title: codes of the original and of your first language. */
-internal data class ForkLanguageButton(val anime: Boolean, val original: String?, val mine: String?)
+/** Fork (24 Dec): the language button of this title: the original's code; the other choice is always English. */
+internal data class ForkLanguageButton(val anime: Boolean, val original: String)
 
-/** The button for the title that's open, or null when it was made in one of your languages (or that isn't known). */
+/** The button for the title that's open: only for foreign titles and anime ([ForkLanguageRule]). */
 private fun forkLanguageButton(): ForkLanguageButton? {
     val original = SmartTitleLanguage.current()
     val mine = runCatching { SmartLanguageReader.preferredLanguages(original) }.getOrDefault(emptyList())
-    if (SmartTitleLanguage.isAnime()) return ForkLanguageButton(anime = true, original = original ?: "ja", mine = "en")
-    if (original == null || mine.isEmpty() || mine.any { ForkLanguageChoice.sameLanguage(it, original) }) return null
-    return ForkLanguageButton(anime = false, original = original, mine = mine.first())
+    return when (ForkLanguageChoice.rule(SmartTitleLanguage.isAnime(), original, mine)) {
+        ForkLanguageRule.ANIME -> ForkLanguageButton(anime = true, original = original ?: "ja")
+        ForkLanguageRule.FOREIGN -> ForkLanguageButton(anime = false, original = original ?: return null)
+        else -> null
+    }
 }
 
 private const val SmartStreamsLoadingDebounceMs = 150L
@@ -731,8 +733,8 @@ private fun SmartSortSheet(state: SmartStreamsState, onDismiss: () -> Unit) {
 
 /**
  * Fork (24 Dec, the owner's choice from the mock-up): between "Best match" and "Filters". It says the choice; a tap
- * opens the two there are. Films and series: Original or My language. Anime: Original or English dub. Each is
- * remembered by itself. The only place for it (not in the sort menu, not in Settings).
+ * opens the two there are: Original or English. Anime and other foreign titles are remembered separately. The only
+ * place for it (not in the sort menu, not in Settings).
  */
 @Composable
 private fun LanguageMenuButton(language: ForkLanguageButton, settings: SmartStreamSettings, modifier: Modifier = Modifier) {
@@ -740,15 +742,20 @@ private fun LanguageMenuButton(language: ForkLanguageButton, settings: SmartStre
     var open by remember { mutableStateOf(false) }
     val anime = language.anime
     val second = if (anime) settings.animeDub else settings.dubsFirst
-    val secondName = if (anime) "English dub" else "My language"
+    val secondName = "English"
+    LaunchedEffect(language, second) {
+        com.nuvio.app.core.logging.ForkChecks.works(
+            com.nuvio.app.core.logging.ForkCheck.LanguageButton,
+            "${if (anime) "anime" else "foreign title"} made in ${language.original}: Original / English, on ${if (second) secondName else "Original"}",
+        )
+    }
     fun choose(value: Boolean) {
         open = false
         if (value == second) return
         SmartStreamSettingsRepository.update { if (anime) it.copy(animeDub = value) else it.copy(dubsFirst = value) }
         com.nuvio.app.core.logging.InAppLogger.info(
             "Streams/Sort",
-            "language for ${if (anime) "anime" else "films and series"} set to " +
-                ForkLanguageChoice.name(anime, dubsFirst = value, animeDub = value),
+            "language for ${if (anime) "anime" else "foreign films and series"} set to ${if (value) "English" else "Original"}",
         )
     }
     Box(modifier = modifier) {
@@ -766,14 +773,13 @@ private fun LanguageMenuButton(language: ForkLanguageButton, settings: SmartStre
         Menu(expanded = open, onDismissRequest = { open = false }) {
             LanguageMenuItem(
                 name = "Original",
-                detail = language.original?.let { languageLabelForCode(it) },
+                detail = languageLabelForCode(language.original),
                 selected = !second,
                 onClick = { choose(false) },
             )
             LanguageMenuItem(
                 name = secondName,
-                // "English dub" says it already.
-                detail = if (anime) null else language.mine?.let { languageLabelForCode(it) },
+                detail = "Dubbed, when there is one",
                 selected = second,
                 onClick = { choose(true) },
             )

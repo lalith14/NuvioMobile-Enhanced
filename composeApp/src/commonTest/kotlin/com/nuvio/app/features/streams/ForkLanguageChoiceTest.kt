@@ -9,7 +9,7 @@ import kotlin.test.assertTrue
 class ForkLanguageChoiceTest {
     private val mine = listOf("en", "ta")
     private val original = SmartStreamSettings()
-    private val myLanguage = SmartStreamSettings(dubsFirst = true)
+    private val english = SmartStreamSettings(dubsFirst = true)
     private val englishDub = SmartStreamSettings(animeDub = true)
 
     private fun film(made: String?, settings: SmartStreamSettings, languages: List<String> = mine) =
@@ -21,27 +21,47 @@ class ForkLanguageChoiceTest {
     @Test
     fun aFrenchFilm() {
         assertEquals(listOf("fr", "en", "ta"), film("fr", original))
-        assertEquals(listOf("en", "ta", "fr"), film("fr", myLanguage))
+        assertEquals(listOf("en", "fr", "ta"), film("fr", english))
+        assertEquals(ForkLanguageRule.FOREIGN, ForkLanguageChoice.rule(anime = false, original = "ko", mine = mine))
+    }
+
+    /** The owner, 24 Dec: "for kerala and any hindi film tamil language if possible thats it or else orginal". */
+    @Test
+    fun otherIndianFilmsAreTamilWhenPossibleElseTheOriginal() {
+        listOf("ml", "hi", "te", "kn").forEach { made ->
+            assertEquals(ForkLanguageRule.INDIAN, ForkLanguageChoice.rule(anime = false, original = made, mine = mine))
+            assertEquals(listOf("ta", made, "en"), film(made, original))
+            assertEquals(listOf("ta", made, "en"), film(made, english))
+        }
+        // Without Tamil among the languages it's a foreign film like any other.
+        assertEquals(ForkLanguageRule.FOREIGN, ForkLanguageChoice.rule(anime = false, original = "hi", mine = listOf("en")))
+    }
+
+    @Test
+    fun englishTitlesAreAlwaysEnglish() {
+        assertEquals(ForkLanguageRule.OWN, ForkLanguageChoice.rule(anime = false, original = "en", mine = mine))
+        assertEquals(listOf("en", "ta"), film("en", original))
+        assertEquals(listOf("en", "ta"), film("en", english))
     }
 
     @Test
     fun aTamilFilmStaysTamilWithEitherChoice() {
         assertEquals(listOf("ta", "en"), film("ta", original))
-        assertEquals(listOf("ta", "en"), film("ta", myLanguage))
-        assertEquals(listOf("ta", "ta-IN", "en"), film("ta", myLanguage, listOf("ta-IN", "en")))
+        assertEquals(listOf("ta", "en"), film("ta", english))
+        assertEquals(listOf("ta", "ta-IN", "en"), film("ta", english, listOf("ta-IN", "en")))
     }
 
     @Test
     fun anUnknownOriginalLeavesYourLanguages() {
         assertEquals(mine, film(null, original))
-        assertEquals(mine, film(null, myLanguage))
+        assertEquals(mine, film(null, english))
     }
 
     @Test
     fun animeIsTheOriginalOrTheEnglishDub() {
         assertEquals(listOf("ja", "en"), anime("ja", original))
         assertEquals(listOf("en", "ja"), anime("ja", englishDub))
-        assertEquals(listOf("ja", "en"), anime(null, myLanguage))
+        assertEquals(listOf("ja", "en"), anime(null, english))
         assertEquals(listOf("zh", "en"), anime("zh", original))
     }
 

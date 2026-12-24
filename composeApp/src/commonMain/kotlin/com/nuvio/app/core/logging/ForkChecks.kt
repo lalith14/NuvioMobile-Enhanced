@@ -11,8 +11,10 @@ import kotlinx.atomicfu.locks.synchronized
 internal enum class ForkCheck(val title: String) {
     Sorting("New sorting"),
     Highlight("Best match highlight"),
-    LanguageList("Language button, the list"),
-    LanguageSound("Language button, the sound"),
+    LanguageButton("Language button is on screen"),
+    LanguageList("Right language first in the list"),
+    LanguageSound("Right language in the player"),
+    LetGo("Letting go starts on the picture you saw"),
     RibbonTaps("Ribbon taps"),
     LogCopy("Debug Logs, leave kinds out"),
     HomeDownloads("Home doesn't download the same shows again"),
