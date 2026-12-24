@@ -30,10 +30,13 @@ import com.nuvio.app.AppLoadingProfileAvatar
 import com.nuvio.app.core.ui.accentBrush
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.core.ui.themePalette
+import com.nuvio.app.features.home.ForkHome
+import com.nuvio.app.features.home.ForkSettingsPages
 import com.nuvio.app.features.profiles.ProfileRepository
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.runtime.Composable
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.StringResource
@@ -51,6 +54,12 @@ internal fun LazyListScope.settingsRootContent(
         item(key = "profile_card") {
             SettingsProfileCard(isTablet = isTablet, onClick = onSwitchProfileClick)
         }
+    }
+    // Fork (24 Dec): the phone's page in the owner's order (ForkSettingsRoot).
+    if (!isTablet && category == null) {
+        forkSettingsRoot(onPageClick = onPageClick, onWatchPartyClick = onWatchPartyClick)
+        settingsFooterContent(isTablet = false)
+        return
     }
     SettingsCategory.entries.filter { category == null || it == category }.forEach { group ->
         item(key = group.name) {
@@ -75,13 +84,21 @@ internal fun LazyListScope.settingsRootContent(
                         }
                     }
                     SettingsCategory.Look -> {
-                        // Fork: everything this version adds, on its own page (ForkHomeSettingsScreen).
+                        // Fork: what this version adds, on its own two pages (ForkHomeSettingsScreen).
                         SettingsNavigationRow(
-                            title = "Enhanced",
-                            description = "For You Home, streaming services, smoothness and the other things added in this version.",
+                            title = "For You Home",
+                            description = "Your rows, taste and streaming services",
                             icon = Icons.Rounded.AutoAwesome,
                             isTablet = isTablet,
-                            onClick = com.nuvio.app.features.home.ForkHome::openSettings,
+                            onClick = { ForkHome.openSettings(ForkSettingsPages.Main) },
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsNavigationRow(
+                            title = "Seek bar and speed",
+                            description = "Seek-bar pictures, smoothness, mobile data",
+                            icon = Icons.Rounded.Speed,
+                            isTablet = isTablet,
+                            onClick = { ForkHome.openSettings(ForkSettingsPages.SeekBar) },
                         )
                         SettingsGroupDivider(isTablet = isTablet)
                         SettingsPageRow(

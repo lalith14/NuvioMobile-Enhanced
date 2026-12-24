@@ -46,24 +46,26 @@ import com.nuvio.app.features.settings.SettingsSection
 import com.nuvio.app.features.settings.SettingsSwitchRow
 import com.nuvio.app.navigation.LocalUseNativeNavigation
 
-/** Fork: the Enhanced settings pages (Settings > Enhanced, and its subpages). */
+/** Fork: its own settings pages: For You Home with three pages of its own, and Seek bar and speed. */
 internal object ForkSettingsPages {
     const val Main = 0
     const val Rows = 1
     const val Taste = 2
     const val Services = 3
+    const val SeekBar = 4
 
     fun title(page: Int): String = when (page) {
         Rows -> "Rows"
         Taste -> "Your taste"
         Services -> "Streaming services"
-        else -> "Enhanced"
+        SeekBar -> "Seek bar and speed"
+        else -> "For You Home"
     }
 }
 
 /**
- * Fork: Settings > Enhanced: For You Home (with subpages for its rows, your taste and streaming
- * services) and Speed & data. Debug lines: tag "TmdbHome".
+ * Fork: For You Home (with subpages for its rows, your taste and streaming services), and Seek bar and
+ * speed: two pages since 24 Dec, before that one called Enhanced. Debug lines: tag "TmdbHome".
  */
 @Composable
 internal fun ForkHomeSettingsScreen(onBack: () -> Unit, page: Int = ForkSettingsPages.Main) {
@@ -275,6 +277,117 @@ internal fun ForkHomeSettingsScreen(onBack: () -> Unit, page: Int = ForkSettings
                 }
             }
                 }
+                ForkSettingsPages.SeekBar -> {
+            // ---------------------------------------------------------------- seek bar (all of it, 22 Dec)
+            item {
+                val playerSettings by com.nuvio.app.features.player.PlayerSettingsRepository.uiState.collectAsStateWithLifecycle()
+                SettingsSection(title = "SEEK BAR", isTablet = isTablet) {
+                    SettingsGroup(isTablet = isTablet) {
+                        SettingsSwitchRow(
+                            title = "Seek-bar pictures",
+                            description = "Pictures of the film above the seek bar while you drag.",
+                            checked = playerSettings.seekPreviewEnabled,
+                            isTablet = isTablet,
+                            onCheckedChange = { on ->
+                                com.nuvio.app.features.player.PlayerSettingsRepository.setSeekPreviewEnabled(on)
+                                ForkHome.log("setting changed: seek-bar pictures ${if (on) "ON" else "off"}")
+                            },
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsSwitchRow(
+                            title = "Seek-bar previews on mobile data",
+                            description = "Off: the pictures are made on Wi-Fi only.",
+                            checked = SmoothnessMode.seekPreviewsOnMobile,
+                            isTablet = isTablet,
+                            onCheckedChange = { on ->
+                                SmoothnessMode.updateSeekPreviewsOnMobile(on)
+                                ForkHome.log("setting changed: seek-bar previews on mobile data ${if (on) "ON" else "off"}")
+                            },
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsSwitchRow(
+                            title = "Seek-bar pictures from a light copy",
+                            description = "For 4K films: makes the pictures from a small 1080p or 720p version of the same film. " +
+                                "Faster, and the phone stays cooler. TorBox adds it to your list.",
+                            checked = SmoothnessMode.seekPreviewsFromCopy,
+                            isTablet = isTablet,
+                            onCheckedChange = { on ->
+                                SmoothnessMode.updateSeekPreviewsFromCopy(on)
+                                ForkHome.log("setting changed: seek-bar pictures from a light copy ${if (on) "ON" else "off"}")
+                            },
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsSwitchRow(
+                            title = "Detailed seek-bar logs",
+                            description = "Only for finding problems. Off is fine: the log already keeps what matters.",
+                            checked = SmoothnessMode.seekPreviewDebug,
+                            isTablet = isTablet,
+                            onCheckedChange = { on ->
+                                SmoothnessMode.updateSeekPreviewDebug(on)
+                                ForkHome.log("setting changed: detailed seek-bar logs ${if (on) "ON" else "off"}")
+                            },
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        var clearedSets by remember { mutableStateOf<Int?>(null) }
+                        SettingsNavigationRow(
+                            title = "Clear seek-bar pictures",
+                            description = clearedSets?.let { "Cleared ($it saved ${if (it == 1) "set" else "sets"})." }
+                                ?: "Pictures are kept as long as the app remembers the link you played (Reuse last link).",
+                            isTablet = isTablet,
+                            onClick = {
+                                clearedSets = com.nuvio.app.features.player.seekpreview.SeekPreviewFullSet.clearAll()
+                            },
+                        )
+                    }
+                }
+            }
+
+            // ---------------------------------------------------------------- speed
+            item {
+                val reason = SmoothnessMode.deviceReason
+                val autoNote = if (!SmoothnessMode.userEnabled && SmoothnessMode.automatic && reason != null) {
+                    " On now: ${reason.label}."
+                } else {
+                    ""
+                }
+                SettingsSection(title = "SPEED & DATA", isTablet = isTablet) {
+                    SettingsGroup(isTablet = isTablet) {
+                        SettingsSwitchRow(
+                            title = "Smoothness mode",
+                            description = "Smoother scrolling with a lighter frosted look. Turns on by itself in Low Power Mode " +
+                                "or when the phone gets warm.$autoNote",
+                            checked = SmoothnessMode.userEnabled,
+                            isTablet = isTablet,
+                            onCheckedChange = SmoothnessMode::updateUserEnabled,
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsSwitchRow(
+                            title = "Save data on mobile data",
+                            description = "Smaller pictures, and nothing is loaded ahead. Wi-Fi isn't changed.",
+                            checked = SmoothnessMode.mobileEssentialsOnly,
+                            isTablet = isTablet,
+                            onCheckedChange = { on ->
+                                SmoothnessMode.updateMobileEssentialsOnly(on)
+                                ForkHome.log("setting changed: save data on mobile data ${if (on) "ON" else "off"}")
+                            },
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsNavigationRow(
+                            title = "Prepare before playing: ${SmoothnessMode.prepareBeforePlaying.label}",
+                            description = SmoothnessMode.prepareBeforePlaying.description +
+                                " The opening screen shows what it's waiting for and how long is left. Tap to change.",
+                            isTablet = isTablet,
+                            onClick = {
+                                val modes = com.nuvio.app.core.ui.smooth.PrepareBeforePlaying.entries
+                                val next = modes[(SmoothnessMode.prepareBeforePlaying.ordinal + 1) % modes.size]
+                                SmoothnessMode.updatePrepareBeforePlaying(next)
+                                ForkHome.log("setting changed: prepare before playing ${next.label}")
+                            },
+                        )
+                    }
+                }
+            }
+                }
                 else -> {
             // ---------------------------------------------------------------- home
             item {
@@ -312,122 +425,6 @@ internal fun ForkHomeSettingsScreen(onBack: () -> Unit, page: Int = ForkSettings
                     }
                 }
             }
-
-            // ---------------------------------------------------------------- speed
-            item {
-                val reason = SmoothnessMode.deviceReason
-                val autoNote = if (!SmoothnessMode.userEnabled && SmoothnessMode.automatic && reason != null) {
-                    " On now: ${reason.label}."
-                } else {
-                    ""
-                }
-                SettingsSection(title = "SPEED & DATA", isTablet = isTablet) {
-                    SettingsGroup(isTablet = isTablet) {
-                        SettingsSwitchRow(
-                            title = "Smoothness mode",
-                            description = "Smoother scrolling: a lighter frosted look instead of the live glass blur. " +
-                                "Also turns on by itself in Low Power Mode or when the phone gets warm.$autoNote",
-                            checked = SmoothnessMode.userEnabled,
-                            isTablet = isTablet,
-                            onCheckedChange = SmoothnessMode::updateUserEnabled,
-                        )
-                        SettingsGroupDivider(isTablet = isTablet)
-                        SettingsSwitchRow(
-                            title = "Save data on mobile data",
-                            description = "Off: everything at full speed and full quality, everywhere. On, and " +
-                                "only on mobile data: titles aren't got ready ahead of time, and the title page's big " +
-                                "picture is the medium size (about 150 KB instead of up to 1.5 MB). Wi-Fi always gets everything.",
-                            checked = SmoothnessMode.mobileEssentialsOnly,
-                            isTablet = isTablet,
-                            onCheckedChange = { on ->
-                                SmoothnessMode.updateMobileEssentialsOnly(on)
-                                ForkHome.log("setting changed: save data on mobile data ${if (on) "ON" else "off"}")
-                            },
-                        )
-                        SettingsGroupDivider(isTablet = isTablet)
-                        SettingsNavigationRow(
-                            title = "Prepare before playing: ${SmoothnessMode.prepareBeforePlaying.label}",
-                            description = SmoothnessMode.prepareBeforePlaying.description +
-                                " The opening screen shows what it's waiting for and how long is left. Tap to change.",
-                            isTablet = isTablet,
-                            onClick = {
-                                val modes = com.nuvio.app.core.ui.smooth.PrepareBeforePlaying.entries
-                                val next = modes[(SmoothnessMode.prepareBeforePlaying.ordinal + 1) % modes.size]
-                                SmoothnessMode.updatePrepareBeforePlaying(next)
-                                ForkHome.log("setting changed: prepare before playing ${next.label}")
-                            },
-                        )
-                    }
-                }
-            }
-
-            // ---------------------------------------------------------------- seek bar (all of it, 22 Dec)
-            item {
-                val playerSettings by com.nuvio.app.features.player.PlayerSettingsRepository.uiState.collectAsStateWithLifecycle()
-                SettingsSection(title = "SEEK BAR", isTablet = isTablet) {
-                    SettingsGroup(isTablet = isTablet) {
-                        SettingsSwitchRow(
-                            title = "Seek-bar pictures",
-                            description = "Pictures of the film above the seek bar while you drag.",
-                            checked = playerSettings.seekPreviewEnabled,
-                            isTablet = isTablet,
-                            onCheckedChange = { on ->
-                                com.nuvio.app.features.player.PlayerSettingsRepository.setSeekPreviewEnabled(on)
-                                ForkHome.log("setting changed: seek-bar pictures ${if (on) "ON" else "off"}")
-                            },
-                        )
-                        SettingsGroupDivider(isTablet = isTablet)
-                        SettingsSwitchRow(
-                            title = "Seek-bar previews on mobile data",
-                            description = "On Wi-Fi the seek-bar pictures are made in the background (one every " +
-                                "30 seconds, every 10 seconds near where you watch or drag). On: mobile data too.",
-                            checked = SmoothnessMode.seekPreviewsOnMobile,
-                            isTablet = isTablet,
-                            onCheckedChange = { on ->
-                                SmoothnessMode.updateSeekPreviewsOnMobile(on)
-                                ForkHome.log("setting changed: seek-bar previews on mobile data ${if (on) "ON" else "off"}")
-                            },
-                        )
-                        SettingsGroupDivider(isTablet = isTablet)
-                        SettingsSwitchRow(
-                            title = "Seek-bar pictures from a light copy",
-                            description = "For 4K films: if a small cached 1080p or 720p version of the same cut is in the " +
-                                "sources (0.3-2.5 GB per hour), the seek-bar pictures are made from it (faster, cooler phone). " +
-                                "It's checked against the film first and never switches back to 4K. TorBox adds it to your list.",
-                            checked = SmoothnessMode.seekPreviewsFromCopy,
-                            isTablet = isTablet,
-                            onCheckedChange = { on ->
-                                SmoothnessMode.updateSeekPreviewsFromCopy(on)
-                                ForkHome.log("setting changed: seek-bar pictures from a light copy ${if (on) "ON" else "off"}")
-                            },
-                        )
-                        SettingsGroupDivider(isTablet = isTablet)
-                        SettingsSwitchRow(
-                            title = "Detailed seek-bar logs",
-                            description = "Logs every seek-bar picture and finger move all the time. Off: short " +
-                                "summaries, plus full detail for 20 s whenever something goes wrong.",
-                            checked = SmoothnessMode.seekPreviewDebug,
-                            isTablet = isTablet,
-                            onCheckedChange = { on ->
-                                SmoothnessMode.updateSeekPreviewDebug(on)
-                                ForkHome.log("setting changed: detailed seek-bar logs ${if (on) "ON" else "off"}")
-                            },
-                        )
-                        SettingsGroupDivider(isTablet = isTablet)
-                        var clearedSets by remember { mutableStateOf<Int?>(null) }
-                        SettingsNavigationRow(
-                            title = "Clear seek-bar pictures",
-                            description = clearedSets?.let { "Cleared ($it saved ${if (it == 1) "set" else "sets"})." }
-                                ?: "Pictures are kept as long as the app remembers the link you played (Reuse last link).",
-                            isTablet = isTablet,
-                            onClick = {
-                                clearedSets = com.nuvio.app.features.player.seekpreview.SeekPreviewFullSet.clearAll()
-                            },
-                        )
-                    }
-                }
-            }
-
                 }
             }
         }

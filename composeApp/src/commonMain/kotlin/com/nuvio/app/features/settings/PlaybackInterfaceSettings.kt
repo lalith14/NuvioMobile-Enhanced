@@ -188,13 +188,13 @@ internal fun PlaybackInterfaceSettings(
                 )
                 if (settings.seekPreviewEnabled && !settings.externalPlayerEnabled && SeekPreviewDisk.supported) {
                     SettingsGroupDivider(isTablet = isTablet)
-                    // Fork (22 Dec): all other seek-bar settings are in one place, Settings > Enhanced. The two
+                    // Fork (22 Dec): all other seek-bar settings are in one place, Settings > Seek bar and speed. The two
                     // switches that were here (mobile data, detailed logs) did nothing in this version.
                     SettingsNavigationRow(
                         title = "More seek-bar settings",
-                        description = "Mobile data, light copy, detailed logs and clearing the pictures: in Settings > Enhanced.",
+                        description = "Mobile data, 4K films, and clearing the pictures.",
                         isTablet = isTablet,
-                        onClick = { com.nuvio.app.features.home.ForkHome.openSettings() },
+                        onClick = { com.nuvio.app.features.home.ForkHome.openSettings(com.nuvio.app.features.home.ForkSettingsPages.SeekBar) },
                     )
                 }
                 SettingsGroupDivider(isTablet = isTablet)

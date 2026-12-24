@@ -573,11 +573,9 @@ internal object ForkHome {
         )
     }
 
-    fun openSettings() = openSettings(ForkSettingsPages.Main)
-
-    /** Settings > Enhanced, or one of its subpages (ForkSettingsPages). */
+    /** One of the fork's own settings pages (ForkSettingsPages). */
     fun openSettings(page: Int) {
-        log("open Enhanced settings: ${ForkSettingsPages.title(page)}")
+        log("open settings: ${ForkSettingsPages.title(page)}")
         openRoute?.invoke(
             EntityBrowseRoute(entityKind = ForkPages.Settings, entityId = page, entityName = ForkSettingsPages.title(page)),
         )
