@@ -1077,6 +1077,9 @@ final class MPVPlayerViewController: UIViewController {
     @objc private func enterBackground() {
         metalLayer.releasePendingDrawable()
         guard mpv != nil else { return }
+        isVideoHeld = false
+        isLoadedVideoKept = false
+        checksKeptVideo = false
         let coreGeneration = mpvGeneration
         mpvQueue.async { [weak self] in
             guard let self, self.mpvGeneration == coreGeneration, self.mpv != nil else { return }
@@ -1091,7 +1094,7 @@ final class MPVPlayerViewController: UIViewController {
 
     func beginBackgroundGracePeriod() {
         cancelBackgroundGracePeriod()
-        setStringProperty("vid", "no")
+        holdVideoWhileAway()
         guard isPlayerPlaying else { return }
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
@@ -1100,7 +1103,7 @@ final class MPVPlayerViewController: UIViewController {
                   UIApplication.shared.applicationState == .background,
                   self.pictureInPictureController?.keepsPlaybackAlive != true else { return }
             InAppLogBridge.shared.info(tag: "MPV/iOS", message: "Background grace period ended; pausing playback")
-            self.pausePlayback()
+            self.pauseWhileAway()
         }
         backgroundGraceWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.backgroundGraceInterval, execute: item)
@@ -1113,11 +1116,113 @@ final class MPVPlayerViewController: UIViewController {
 
     func pauseBackgroundPlayback() {
         pausePlayback()
-        setStringProperty("vid", "no")
+        holdVideoWhileAway()
     }
 
     func restoreBackgroundVideo() {
+        guard isVideoHeld else {
+            setStringProperty("vid", "auto")
+            return
+        }
+        isVideoHeld = false
+        let kept = isLoadedVideoKept
+        isLoadedVideoKept = false
+        let awayTooLong = Date().timeIntervalSince(leftAppAt) >= Self.keepLoadedVideoInterval
+        if kept && !awayTooLong {
+            redrawCurrentFrame()
+            checksKeptVideo = wantsPlayback
+            if checksKeptVideo { checkKeptVideo() }
+            return
+        }
+        if kept { setStringProperty("vid", "no") }
         setStringProperty("vid", "auto")
+    }
+
+    // vid=no makes mpv drop all the video it has loaded, so for a short time away the track stays selected.
+    // Nothing is drawn meanwhile: nuvioPiPConsumesVideo is on while the app is in the background.
+    private static let keepLoadedVideoInterval: TimeInterval = 5 * 60
+    // Wall clock, because the monotonic clocks stop while the device sleeps.
+    private var leftAppAt = Date()
+    private var isVideoHeld = false
+    private var isLoadedVideoKept = false
+    private var checksKeptVideo = false
+    /// The last play or pause that was asked for, apart from the pause the app does itself while it is away.
+    private var wantsPlayback = true
+
+    private func holdVideoWhileAway() {
+        guard !isVideoHeld else { return }
+        isVideoHeld = true
+        leftAppAt = Date()
+        isLoadedVideoKept = isFileLoaded && !isEmbeddedPreviewMode &&
+            pictureInPictureController != nil && metalLayer.nuvioPiPConsumesVideo
+        if !isLoadedVideoKept { setStringProperty("vid", "no") }
+    }
+
+    /// Pauses because the app is away; playback continues when it comes back.
+    func pauseWhileAway() {
+        let wanted = wantsPlayback
+        holdVideoWhileAway()
+        pausePlayback()
+        wantsPlayback = wanted
+    }
+
+    private func redrawCurrentFrame() {
+        command("osd-overlay", args: ["1", "ass-events", ""], checkForErrors: false)
+    }
+
+    /// Audio may have continued for a few seconds while nothing was drawn. If the picture does not follow it again
+    /// within a second, or the hardware decoder was lost, the decoder restarts at the audio position from memory.
+    private func checkKeptVideo() {
+        let coreGeneration = mpvGeneration
+        mpvQueue.async { [weak self] in
+            guard let self, self.mpvGeneration == coreGeneration, self.mpv != nil else { return }
+            let decoder = self.hwdecBeforeBackground ?? ""
+            self.hwdecBeforeBackground = nil
+            self.checkKeptVideo(
+                usedHardwareDecoder: !decoder.isEmpty && decoder != "no",
+                startPosition: self.getDouble("time-pos"),
+                startedAt: CACurrentMediaTime(),
+                generation: coreGeneration
+            )
+        }
+    }
+
+    private func checkKeptVideo(
+        usedHardwareDecoder: Bool,
+        startPosition: Double,
+        startedAt: CFTimeInterval,
+        generation: UInt64
+    ) {
+        guard mpvGeneration == generation, mpv != nil else { return }
+        let elapsed = CACurrentMediaTime() - startedAt
+        let paused = getFlag("pause")
+        if elapsed >= 15 || (paused && elapsed >= 1) { return }
+        if !paused, !getFlag("seeking"), !getFlag("paused-for-cache") {
+            let position = getDouble("time-pos")
+            let audio = getDouble("audio-pts")
+            let inSync = audio <= 0 || abs(audio - position) <= 0.7
+            let follows = abs(position - startPosition) > 0.05 && inSync
+            let decoder = getString("hwdec-current") ?? ""
+            let decoderLost = usedHardwareDecoder && (decoder.isEmpty || decoder == "no")
+            if decoderLost || (!follows && elapsed >= 1) {
+                reinitialiseHardwareDecoding(
+                    lastVideoOutputSettings?.hardwareDecoder ?? "videotoolbox",
+                    reason: decoderLost ? "lost while away" : "video did not follow audio after coming back"
+                )
+                let target = audio > 0 ? audio : position
+                command("seek", args: [String(format: "%.3f", target), "absolute+exact"], checkForErrors: false)
+                return
+            }
+            if follows { return }
+        }
+        mpvQueue.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            self?.checkKeptVideo(
+                usedHardwareDecoder: usedHardwareDecoder,
+                startPosition: startPosition,
+                startedAt: startedAt,
+                generation: generation
+            )
+        }
     }
 
     @objc private func enterForeground() {
@@ -1127,12 +1232,17 @@ final class MPVPlayerViewController: UIViewController {
         let wasInPictureInPicture = pictureInPictureController?.enteredForeground() == true
         if wasInPictureInPicture { return }
         restoreBackgroundVideo()
-        playPlayback()
+        if wantsPlayback { playPlayback() }
     }
 
     @objc private func didBecomeActive() {
         layoutPlayerSurfaces()
         resumeRenderingAfterDeviceLossIfPossible(reason: "did-become-active")
+        if mpv != nil, isFileLoaded, !wantsPlayback { redrawCurrentFrame() }
+        if checksKeptVideo {
+            checksKeptVideo = false
+            return
+        }
         restoreHardwareDecodingIfLost()
     }
 
@@ -1342,6 +1452,7 @@ final class MPVPlayerViewController: UIViewController {
         }
         setFlag("pause", false)
         isPlayerPlaying = true
+        wantsPlayback = true
         playbackStateGeneration &+= 1
         let coreGeneration = mpvGeneration
         mpvQueue.async { [weak self] in self?.checkDecoderStallIfPending(generation: coreGeneration) }
@@ -1354,6 +1465,7 @@ final class MPVPlayerViewController: UIViewController {
         guard mpv != nil else { return }
         setFlag("pause", true)
         isPlayerPlaying = false
+        wantsPlayback = false
         playbackStateGeneration &+= 1
         if !isEmbeddedPreviewMode {
             syncNowPlayingPlaybackState(isPlaying: false)
