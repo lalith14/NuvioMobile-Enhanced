@@ -423,7 +423,7 @@ final class PlayerPictureInPictureController: NSObject,
         shouldReturnToInline = false
         parksOnStart = false
         metalLayer?.nuvioPiPConsumesVideo = isBackground
-        if isBackground { owner?.pausePlayback() }
+        if isBackground { owner?.forkPauseWhileAway() }
     }
 
     func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {

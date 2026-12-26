@@ -271,7 +271,10 @@ object InAppLogger {
  */
 object InAppLogBridge {
     fun debug(tag: String, message: String) = InAppLogger.debug(tag, message)
-    fun info(tag: String, message: String) = InAppLogger.info(tag, message)
+    fun info(tag: String, message: String) {
+        InAppLogger.info(tag, message)
+        if (tag == ForkComingBack.Tag) ForkComingBack.judge(message)
+    }
     fun warn(tag: String, message: String) = InAppLogger.warn(tag, message)
     fun error(tag: String, message: String) = InAppLogger.error(tag, message)
 

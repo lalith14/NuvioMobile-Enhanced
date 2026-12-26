@@ -32,6 +32,7 @@ internal enum class ForkCheck(val title: String) {
     MessageClip("Message clip instead of the film: other link"),
     BatteryUse("Real battery use an hour"),
     SettingsOrder("Settings in the new order"),
+    ComingBack("Coming back to the app"),
 }
 
 internal object ForkChecks {

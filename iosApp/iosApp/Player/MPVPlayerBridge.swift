@@ -1473,6 +1473,9 @@ final class MPVPlayerViewController: UIViewController {
     @objc private func enterBackground() {
         metalLayer.releasePendingDrawable()
         guard mpv != nil else { return }
+        forkVideoHeld = false
+        forkVideoKept = false
+        forkWatchesReturn = false
         let coreGeneration = mpvGeneration
         mpvQueue.async { [weak self] in
             guard let self, self.mpvGeneration == coreGeneration, self.mpv != nil else { return }
@@ -1487,7 +1490,7 @@ final class MPVPlayerViewController: UIViewController {
 
     func beginBackgroundGracePeriod() {
         cancelBackgroundGracePeriod()
-        setStringProperty("vid", "no")
+        forkHoldVideo()
         guard isPlayerPlaying else { return }
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
@@ -1496,7 +1499,7 @@ final class MPVPlayerViewController: UIViewController {
                   UIApplication.shared.applicationState == .background,
                   self.pictureInPictureController?.keepsPlaybackAlive != true else { return }
             InAppLogBridge.shared.info(tag: "MPV/iOS", message: "Background grace period ended; pausing playback")
-            self.pausePlayback()
+            self.forkPauseWhileAway()
         }
         backgroundGraceWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.backgroundGraceInterval, execute: item)
@@ -1509,11 +1512,190 @@ final class MPVPlayerViewController: UIViewController {
 
     func pauseBackgroundPlayback() {
         pausePlayback()
-        setStringProperty("vid", "no")
+        forkHoldVideo()
     }
 
     func restoreBackgroundVideo() {
-        setStringProperty("vid", "auto")
+        forkBringVideoBack()
+    }
+
+    // MARK: Fork: leaving the app and coming back
+
+    // Fork (26 Dec): leaving the app switched the picture off (vid=no), and the player then throws away all the
+    // video it has loaded, so the film had to load again after every look at another app or the notifications. Now
+    // the video stays: while the app is away the player draws nothing (the switch picture-in-picture uses), and it
+    // makes a new video chip session by itself afterwards. Away 5 minutes or longer: loads fresh, as before.
+    private static let forkKeepVideoSeconds: TimeInterval = 5 * 60
+    private static let comingBackTag = "Player/ComingBack"
+    // A wall clock on purpose: the other clocks stand still while the phone sleeps.
+    private var forkLeftAt = Date()
+    private var forkVideoHeld = false
+    private var forkVideoKept = false
+    private var forkWatchesReturn = false
+    /// What you (or the player's screen) asked for last, not whether the film happens to be moving.
+    private var forkWantsPlaying = true
+    private var forkPlayAfterReturn = false
+    private var forkRestOnWhenLeft = false
+
+    private func forkHoldVideo() {
+        // Once per time away: a video that was switched off can't be kept any more.
+        guard !forkVideoHeld else { return }
+        forkVideoHeld = true
+        forkLeftAt = Date()
+        let nothingDrawn = pictureInPictureController != nil && metalLayer.nuvioPiPConsumesVideo
+        forkVideoKept = isFileLoaded && !isEmbeddedPreviewMode && nothingDrawn
+        if !forkVideoKept { setStringProperty("vid", "no") }
+        guard !isEmbeddedPreviewMode else { return }
+        let state = forkWantsPlaying ? "playing" : "paused"
+        let video = forkVideoKept ? "loaded video kept" : "video switched off (nothing to keep yet)"
+        InAppLogBridge.shared.info(tag: Self.comingBackTag, message: "app left while \(state): \(video)")
+        mpvQueue.async { [weak self] in
+            guard let self else { return }
+            self.forkRestOnWhenLeft = self.downloadRestOn
+        }
+    }
+
+    /// Paused by the app because it's away: the film goes on by itself when you're back.
+    func forkPauseWhileAway() {
+        let wanted = forkWantsPlaying
+        forkHoldVideo()
+        pausePlayback()
+        forkWantsPlaying = wanted
+    }
+
+    private func forkBringVideoBack() {
+        guard forkVideoHeld else {
+            setStringProperty("vid", "auto")
+            return
+        }
+        forkVideoHeld = false
+        let away = max(0, Date().timeIntervalSince(forkLeftAt))
+        let kept = forkVideoKept
+        forkVideoKept = false
+        let fresh = away >= Self.forkKeepVideoSeconds
+        if !kept {
+            setStringProperty("vid", "auto")
+        } else if fresh {
+            setStringProperty("vid", "no")
+            setStringProperty("vid", "auto")
+        } else {
+            forkDrawAgain()
+        }
+        forkWatchesReturn = kept && !fresh && forkWantsPlaying
+        guard isFileLoaded, !isEmbeddedPreviewMode else { return }
+        forkPlayAfterReturn = !forkWantsPlaying
+        let video = fresh ? "loaded fresh" : (kept ? "video kept" : "video dropped")
+        forkWatchReturn(
+            what: "back after \(Int(away)) s: \(video)",
+            playing: forkWantsPlaying,
+            canRepair: forkWatchesReturn
+        )
+    }
+
+    /// A paused film shows its picture again without loading anything.
+    private func forkDrawAgain() {
+        command("osd-overlay", args: ["1", "ass-events", ""], checkForErrors: false)
+    }
+
+    private func forkDrawAgainIfPaused() {
+        guard mpv != nil, isFileLoaded, !forkWantsPlaying else { return }
+        forkDrawAgain()
+    }
+
+    /// Says in the log how coming back went. [canRepair]: the video was kept while the film went on for a few
+    /// seconds; if picture and sound don't fit any more, the picture starts again where the sound is, from memory.
+    private func forkWatchReturn(what: String, playing: Bool, canRepair: Bool) {
+        let coreGeneration = mpvGeneration
+        mpvQueue.async { [weak self] in
+            guard let self, self.mpvGeneration == coreGeneration, self.mpv != nil else { return }
+            let now = CACurrentMediaTime()
+            self.downloadCameBackAt = now
+            let decoder = self.hwdecBeforeBackground ?? ""
+            if canRepair { self.hwdecBeforeBackground = nil }
+            let watch = ForkReturnWatch(
+                what: what,
+                playing: playing,
+                canRepair: canRepair,
+                videoChip: !decoder.isEmpty && decoder != "no",
+                startedAt: now,
+                position: self.getDouble("time-pos")
+            )
+            self.forkLookAtReturn(watch, generation: coreGeneration)
+        }
+    }
+
+    private final class ForkReturnWatch {
+        let what: String
+        let playing: Bool
+        let canRepair: Bool
+        let videoChip: Bool
+        let startedAt: CFTimeInterval
+        let position: Double
+        var loaded = false
+        var repaired = false
+
+        init(what: String, playing: Bool, canRepair: Bool, videoChip: Bool, startedAt: CFTimeInterval, position: Double) {
+            self.what = what
+            self.playing = playing
+            self.canRepair = canRepair
+            self.videoChip = videoChip
+            self.startedAt = startedAt
+            self.position = position
+        }
+    }
+
+    /// On the player's own queue, 10 times a second, until the film moves (or 15 s).
+    private func forkLookAtReturn(_ watch: ForkReturnWatch, generation: UInt64) {
+        guard mpvGeneration == generation, mpv != nil else { return }
+        let seconds = CACurrentMediaTime() - watch.startedAt
+        let paused = getFlag("pause")
+        let seeking = getFlag("seeking")
+        let waiting = getFlag("paused-for-cache")
+        if waiting { watch.loaded = true }
+        let position = getDouble("time-pos")
+        // The position follows the picture, not the sound, so a stuck picture doesn't count as moving.
+        let moves = !paused && !seeking && !waiting && abs(position - watch.position) > 0.05
+        let sound = getDouble("audio-pts")
+        let apart = sound > 0 && abs(sound - position) > 0.7
+        let decoder = watch.canRepair && watch.videoChip ? (getString("hwdec-current") ?? "") : "same"
+        let chipLost = decoder.isEmpty || decoder == "no"
+        let stuck = seconds >= 1 && (!moves || apart)
+
+        if watch.canRepair, !watch.repaired, !paused, !seeking, !waiting, stuck || chipLost {
+            watch.repaired = true
+            let target = sound > 0 ? sound : position
+            InAppLogBridge.shared.info(
+                tag: Self.comingBackTag,
+                message: String(format: "picture at %.1f s, sound at %.1f s: the picture starts again there, from memory", position, sound) +
+                    (chipLost ? " (the video chip was lost)" : "")
+            )
+            reinitialiseHardwareDecoding(lastVideoOutputSettings?.hardwareDecoder ?? "videotoolbox", reason: "picture and sound apart after coming back")
+            command("seek", args: [String(format: "%.3f", target), "absolute+exact"], checkForErrors: false)
+        }
+
+        let done: Bool
+        if watch.playing {
+            done = (moves && !apart) || seconds >= 15 || (paused && seconds >= 1)
+        } else {
+            done = seconds >= 0.6
+        }
+        guard done else {
+            mpvQueue.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                self?.forkLookAtReturn(watch, generation: generation)
+            }
+            return
+        }
+        // Play was pressed in the meantime: that has a line of its own.
+        if !watch.playing && !paused && forkWantsPlaying { return }
+        let wanted = watch.playing ? "playing" : "paused"
+        let after = paused ? "paused" : (moves ? "playing" : "standing still")
+        let loading = watch.loaded ? "yes" : "no"
+        let rest = forkRestOnWhenLeft ? (downloadRestOn ? "still on" : "went off") : "not used"
+        InAppLogBridge.shared.info(
+            tag: Self.comingBackTag,
+            message: "\(watch.what), should be \(wanted), is \(after), " +
+                String(format: "%.1f s", seconds) + ", loading \(loading), download rest \(rest)"
+        )
     }
 
     @objc private func enterForeground() {
@@ -1523,12 +1705,19 @@ final class MPVPlayerViewController: UIViewController {
         let wasInPictureInPicture = pictureInPictureController?.enteredForeground() == true
         if wasInPictureInPicture { return }
         restoreBackgroundVideo()
-        playPlayback()
+        // Fork (26 Dec): a paused film stays paused (before, coming back always pressed play).
+        if forkWantsPlaying { playPlayback() }
     }
 
     @objc private func didBecomeActive() {
         layoutPlayerSurfaces()
         resumeRenderingAfterDeviceLossIfPossible(reason: "did-become-active")
+        forkDrawAgainIfPaused()
+        if forkWatchesReturn {
+            // Fork: the kept video is watched (and repaired) by forkLookAtReturn.
+            forkWatchesReturn = false
+            return
+        }
         restoreHardwareDecodingIfLost()
     }
 
@@ -1684,6 +1873,7 @@ final class MPVPlayerViewController: UIViewController {
         playbackStateGeneration &+= 1
         invalidateMediaInfoCache()
         isFileLoaded = false
+        forkPlayAfterReturn = false
         startupSubtitles = request.subtitles
         // Fork: open straight at the resume spot (before, it opened at 0:00, read the start, then jumped).
         let startMs = pendingStartMs
@@ -1745,6 +1935,11 @@ final class MPVPlayerViewController: UIViewController {
         }
         setFlag("pause", false)
         isPlayerPlaying = true
+        forkWantsPlaying = true
+        if forkPlayAfterReturn {
+            forkPlayAfterReturn = false
+            forkWatchReturn(what: "play after coming back", playing: true, canRepair: false)
+        }
         playbackStateGeneration &+= 1
         let coreGeneration = mpvGeneration
         mpvQueue.async { [weak self] in self?.checkDecoderStallIfPending(generation: coreGeneration) }
@@ -1757,6 +1952,7 @@ final class MPVPlayerViewController: UIViewController {
         guard mpv != nil else { return }
         setFlag("pause", true)
         isPlayerPlaying = false
+        forkWantsPlaying = false
         playbackStateGeneration &+= 1
         if !isEmbeddedPreviewMode {
             syncNowPlayingPlaybackState(isPlaying: false)
@@ -3613,6 +3809,8 @@ final class MPVPlayerViewController: UIViewController {
     private var downloadTrackChangeAt: CFTimeInterval = 0
     private var downloadTrackChanges = 0
     private var downloadTrackStops = 0
+    private var downloadCameBackAt: CFTimeInterval = 0
+    private var downloadBackStops = 0
     private var forkJobsSince: CFTimeInterval = CACurrentMediaTime()
 
     private func forkStartDownloadRest() {
@@ -3666,6 +3864,8 @@ final class MPVPlayerViewController: UIViewController {
     /// Fork: on the player's queue, 4 times a second.
     private func forkNoteDownload(playing: Bool, seeking: Bool, loading: Bool, speed: Int64, ahead: Double) {
         let now = CACurrentMediaTime()
+        // Fork (26 Dec): no reading for over 5 s = the app was away; what loads right after isn't a slow connection.
+        if downloadSampleAt > 0 && now - downloadSampleAt > 5 { downloadCameBackAt = now }
         let seconds = min(1, max(0, now - downloadSampleAt))
         downloadSampleAt = now
         if seeking { downloadLastSeekAt = now }
@@ -3681,7 +3881,10 @@ final class MPVPlayerViewController: UIViewController {
         }
         if loading && !downloadWasLoading && downloadPlayedInAll > 10 && now - downloadLastSeekAt > 10 {
             let trackChange = now - downloadTrackChangeAt <= 10
-            if trackChange {
+            let cameBack = downloadCameBackAt > 0 && now - downloadCameBackAt <= 20
+            if cameBack {
+                downloadBackStops += 1
+            } else if trackChange {
                 downloadTrackStops += 1
                 if downloadRestOn {
                     InAppLogBridge.shared.info(
@@ -3692,7 +3895,7 @@ final class MPVPlayerViewController: UIViewController {
             } else {
                 downloadStops += 1
             }
-            if downloadRestOn && !trackChange {
+            if downloadRestOn && !trackChange && !cameBack {
                 downloadRestOn = false
                 checkError(mpv_set_property_string(mpv, "demuxer-hysteresis-secs", "0"))
                 InAppLogBridge.shared.warn(
@@ -3718,13 +3921,15 @@ final class MPVPlayerViewController: UIViewController {
         let note = "small jobs in \(seconds) s: picture-in-picture told \(told)x, spare frames \(frames), video details read \(reads)x, " +
             "download rested \(percent)% of \(Int(played)) s, \(downloadRests) rests, \(downloadStops) stops to load"
         let restNow = downloadRestOn ? "on" : "off"
-        let tracksNote = ", subtitles or sound changed \(downloadTrackChanges)x (stopped for it \(downloadTrackStops)x), download rest \(restNow)"
+        let tracksNote = ", subtitles or sound changed \(downloadTrackChanges)x (stopped for it \(downloadTrackStops)x), download rest \(restNow)" +
+            (downloadBackStops > 0 ? ", waited \(downloadBackStops)x after coming back to the app" : "")
         downloadPlayedSeconds = 0
         downloadRestedSeconds = 0
         downloadRests = 0
         downloadStops = 0
         downloadTrackChanges = 0
         downloadTrackStops = 0
+        downloadBackStops = 0
         return note + tracksNote
     }
 
