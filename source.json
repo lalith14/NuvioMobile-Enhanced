@@ -20,6 +20,16 @@
       "category": "entertainment",
       "versions": [
         {
+          "version": "1.1.0-beta.11",
+          "buildVersion": "169",
+          "date": "2026-12-26T11:22:38Z",
+          "localizedDescription": "What's new in this build:\n• Updated to Nuvio Enhanced 1.1.0-beta.11 (luqmanfadlli's newest release)\n• Includes everything from Nuvio Enhanced 1.1.0-beta.11.\n• Look at another app or your notifications for up to 5 minutes and the film is still there, without loading again\n• A paused film stays paused when you come back\n• Settings: a clearer order on the main page, with subtitles, TorBox and Debug Logs one tap away.\n• Settings: Enhanced is now two pages, For You Home and Seek bar and speed.\n• Trakt, Simkl and other trackers keep your history when a show gets a new episode.\n• Subtitles: the menu always shows what's really on, so one tap is enough.\n• Streams: when an addon sends a short message clip instead of the film, the same file plays through the other addon.\n• Less battery use: subtitles no longer stop the download from resting, and the seek bar slows down a little on a warm phone.\n• Debug Logs show the real battery use per hour.\n\nInstall: sign it in Feather with the same certificate as your installed Nuvio and install it over the existing app (don't delete the old one).\n",
+          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-1.1.0-beta.11-169/Nuvio-IMDb-1.1.0-beta.11-169.ipa",
+          "size": 79015128,
+          "sha256": "a26c3a0f09fd0f5cb2fef67b44094dc80e2971a90dc08e2067e2d36a783b11ad",
+          "minOSVersion": "16.1"
+        },
+        {
           "version": "1.1.0-beta.10",
           "buildVersion": "168",
           "date": "2026-12-24T09:55:32Z",
@@ -107,16 +117,6 @@
           "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-1.0.0-157/Nuvio-IMDb-1.0.0-157.ipa",
           "size": 68813152,
           "sha256": "fcec51366001315b56344867fc3a7de01b88780ccf46602b2e3bf8ede3d9b948",
-          "minOSVersion": "16.1"
-        },
-        {
-          "version": "0.6.13",
-          "buildVersion": "156",
-          "date": "2026-11-15T07:10:01Z",
-          "localizedDescription": "What's new in this build:\n• The blurred strip at the top of pages is now really gone.\n• Streams page turned sideways: the buttons at the top now scroll away with the list, leaving more room for streams.\n\nSame version number as before, so Feather won't show this as an update: install it again from the source to get these changes.\n\nInstall: sign it in Feather with the same certificate as your installed Nuvio and install it over the existing app (don't delete the old one).\n",
-          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-0.6.13-156/Nuvio-IMDb-0.6.13-156.ipa",
-          "size": 68810929,
-          "sha256": "6486c6b0d4608d07b8b2c413bb74238b965ebf7c93364fb72bd2cd0ffd37fb9b",
           "minOSVersion": "16.1"
         }
       ],
