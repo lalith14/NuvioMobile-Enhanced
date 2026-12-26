@@ -351,6 +351,7 @@ internal class PlayerScreenRuntime(
 
     /** Fork: when the seek bar was let go, so the time stays on the chosen spot until the video gets there. */
     var scrubReleaseMark: TimeMark? = null
+    val reachedPosition = ReachedPlaybackPosition()
     var pendingSeekTarget: Pair<Long, TimeMark>? = null
     var streamMediaInfo by mutableStateOf(PlayerMediaInfo())
     var playbackEngineOverride by mutableStateOf<AndroidPlaybackEngine?>(null)

@@ -50,7 +50,7 @@ jobs:
           ! -name "InAppLoggerSecretsTest.kt" ! -name "ForkSharedRequestsTest.kt"
           ! -name "ForkNothingNextTest.kt" ! -name "ForkWatchedTicksTest.kt"
           ! -name "SeekPreviewKnownCopiesTest.kt" ! -name "ForkPlayerJobsTest.kt" ! -name "SeekPreviewLandingTest.kt"
-          ! -name "ForkWarmClipSubtitleTest.kt" ! -name "ForkComingBackTest.kt" -delete
+          ! -name "ForkWarmClipSubtitleTest.kt" ! -name "ForkComingBackTest.kt" ! -name "ReachedPlaybackPositionTest.kt" -delete
 
       - name: Sorting situations
         run: >-
@@ -60,4 +60,4 @@ jobs:
           --tests "*InAppLoggerSecretsTest" --tests "*ForkSharedRequestsTest"
           --tests "*ForkNothingNextTest" --tests "*ForkWatchedTicksTest"
           --tests "*SeekPreviewKnownCopiesTest" --tests "*ForkPlayerJobsTest" --tests "*SeekPreviewLandingTest"
-          --tests "*ForkWarmClipSubtitleTest" --tests "*ForkComingBackTest"
+          --tests "*ForkWarmClipSubtitleTest" --tests "*ForkComingBackTest" --tests "*ReachedPlaybackPositionTest"
