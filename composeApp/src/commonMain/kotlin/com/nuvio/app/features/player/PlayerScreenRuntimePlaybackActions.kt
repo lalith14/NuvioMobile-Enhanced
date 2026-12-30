@@ -97,7 +97,10 @@ private fun PlayerScreenRuntime.guardAbruptEnd(
             "Player",
             "Playback ended early in a ${durationMs}ms stream; keeping ${keptPositionMs}ms",
         )
-        scope.launch { errorMessage = getString(Res.string.player_error_stream_ended_early) }
+        scope.launch {
+            val message = getString(Res.string.player_error_stream_ended_early)
+            if (!trySportsFallbackAfterError(message)) errorMessage = message
+        }
     }
     val keptPositionMs = abruptEndPositionMs ?: return snapshot
     return snapshot.copy(
@@ -167,10 +170,24 @@ internal val PlayerScreenRuntime.playbackSession: WatchProgressPlaybackSession
         lastSourceUrl = activeSourceUrl.takeUnless { ServerStreams.isServerSourceId(activeProviderAddonId) },
     )
 
+/**
+ * Position the current source has reached, or null while it is still opening. The initial seek alone
+ * does not tell: Android marks it as applied before the video has loaded.
+ */
+internal fun PlayerScreenRuntime.reachedPositionMs(): Long? = playbackSnapshot.itemPositionMs.takeIf {
+    it > 0L && initialSeekApplied && playbackSnapshotKey == activePlaybackKey &&
+        !isShortPlaceholderDuration(playbackSnapshot.durationMs)
+}
+
+/** Starts the next source or engine at [reachedPositionMs], or at the pending resume position if it is null. */
+internal fun PlayerScreenRuntime.continueFrom(reachedPositionMs: Long?) {
+    if (reachedPositionMs == null) return
+    activeInitialPositionMs = reachedPositionMs
+    activeInitialProgressFraction = null
+}
+
 internal fun PlayerScreenRuntime.currentLaunch(launch: PlayerLaunch): PlayerLaunch {
-    val positionMs = playbackSnapshot.positionMs.takeIf {
-        it > 0L && initialSeekApplied && playbackSnapshotKey == activePlaybackKey
-    }
+    val positionMs = reachedPositionMs()
     return launch.copy(
         sourceUrl = activeSourceUrl,
         sourceAudioUrl = activeSourceAudioUrl,
@@ -855,10 +872,7 @@ internal fun PlayerScreenRuntime.switchPlaybackEngine() {
     val target = playerController?.playbackEngine?.switchTarget ?: return
     if (target == AndroidPlaybackEngine.Libmpv && clearKeyHlsNeedsExoPlayer) return
     flushWatchProgress()
-    if (initialSeekApplied) {
-        activeInitialPositionMs = playbackSnapshot.itemPositionMs.coerceAtLeast(0L)
-        activeInitialProgressFraction = null
-    }
+    continueFrom(reachedPositionMs())
     // Capture the current track selection so it can be restored on the new engine.
     rememberCurrentTrackPreferenceForEngineSwitch(target)
     playbackEngineOverride = target
@@ -903,10 +917,7 @@ internal fun PlayerScreenRuntime.maybeFailoverPlaybackEngine(
     engineFailoverTriggered = true
     engineFailoverSourceIdentity = sourceIdentity
     flushWatchProgress()
-    if (initialSeekApplied) {
-        activeInitialPositionMs = playbackSnapshot.itemPositionMs.coerceAtLeast(0L)
-        activeInitialProgressFraction = null
-    }
+    continueFrom(reachedPositionMs())
     // Capture the current track selection so it can be restored on the new engine.
     rememberCurrentTrackPreferenceForEngineSwitch(target)
     playbackEngineOverride = target

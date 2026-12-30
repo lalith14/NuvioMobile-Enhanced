@@ -52,7 +52,8 @@ object InAppLogger {
 
     fun log(level: InAppLogLevel, tag: String, message: String) {
         val original = message.trim()
-        val fullMessage = hideSecrets(original)
+        // Fork: our patterns for every line, then Luqman's for links, which know a few more names for a key.
+        val fullMessage = hideLinkSecrets(hideSecrets(original))
         if (fullMessage.isEmpty()) return
         if (fullMessage != original) {
             hiddenLines++
@@ -208,11 +209,39 @@ object InAppLogger {
         } else {
             withoutQuery
         }
-        return if (withoutCredentials.length <= maxLength) {
-            withoutCredentials
-        } else {
-            withoutCredentials.take(maxLength) + "…"
+        // Before the link is cut, so a key can't be left half visible.
+        val safe = hideLinkSecrets(withoutCredentials)
+        return if (safe.length <= maxLength) safe else safe.take(maxLength) + "…"
+    }
+
+    /**
+     * Hides keys inside the links of [text]. Many addons keep the user's settings, including debrid API keys, in the
+     * path of their link. Host names, file names and torrent hashes stay readable.
+     */
+    internal fun hideLinkSecrets(text: String): String {
+        if ("://" !in text) return text
+        return linkPattern.replace(text) { link ->
+            linkSecretPatterns.fold(link.value) { value, (pattern, replacement) -> pattern.replace(value, replacement) }
         }
+    }
+
+    // Lazy, because something may log while this object is still being created.
+    private val linkPattern by lazy { Regex("[A-Za-z][A-Za-z0-9+.-]*://[^\\s\"<>]+") }
+
+    private val linkSecretPatterns: List<Pair<Regex, String>> by lazy {
+        val debrid = "torbox|realdebrid|alldebrid|premiumize|debridlink|offcloud|putio|easydebrid"
+        listOf(
+            // name:password@host
+            Regex("(://)[^/\\s@]+@") to "$1[hidden]@",
+            // .../torbox=KEY/manifest.json, ...|debridkey=KEY, ?token=KEY
+            Regex("(?i)((?:$debrid|[a-z_-]*(?:key|token|password|passkey|secret|auth|signature))=)[^|%/&#\\s]+") to "$1[hidden]",
+            // .../resolve/realdebrid/KEY/...
+            Regex("(?i)(/resolve/(?:$debrid)/)[^/\\s]+") to "$1[hidden]",
+            // Personal addon ids and keys written as a UUID
+            Regex("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}") to "[hidden]",
+            // Encoded addon settings: one long path part (a torrent hash has 40 characters)
+            Regex("/[A-Za-z0-9_-]{48,}(?:%3D|=){0,2}(?=[/?#…]|$)") to "/[hidden]",
+        )
     }
 
     fun headerKeys(headers: Map<String, String>?): String {

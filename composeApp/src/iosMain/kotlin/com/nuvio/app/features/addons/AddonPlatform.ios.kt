@@ -31,6 +31,7 @@ import platform.Foundation.NSUserDefaults
 actual object AddonStorage {
     private const val addonUrlsKey = "installed_manifest_urls"
     private const val addonEnabledStatesKey = "installed_manifest_enabled_states"
+    private const val pendingEditsKey = "pending_addon_edits"
 
     actual fun loadInstalledAddonUrls(profileId: Int): List<String> =
         NSUserDefaults.standardUserDefaults
@@ -65,6 +66,13 @@ actual object AddonStorage {
             forKey = "${addonEnabledStatesKey}_$profileId",
         )
     }
+
+    actual fun loadPendingEdits(profileId: Int): String? =
+        NSUserDefaults.standardUserDefaults.stringForKey("${pendingEditsKey}_$profileId")
+
+    actual fun savePendingEdits(profileId: Int, payload: String?) {
+        NSUserDefaults.standardUserDefaults.setObject(payload, forKey = "${pendingEditsKey}_$profileId")
+    }
 }
 
 private fun parseEnabledStateLine(line: String): Pair<String, Boolean>? {
@@ -87,7 +95,7 @@ private val addonHttpClient = HttpClient(Darwin) {
     defaultRequest {
         // Ktor otherwise sends its own `ktor-client` User-Agent; add-ons use
         // the Nuvio identity to decide which stream variants a client can play.
-        header(HttpHeaders.UserAgent, appUserAgent)
+        if (headers[HttpHeaders.UserAgent] == null) header(HttpHeaders.UserAgent, appUserAgent)
     }
 }
 

@@ -32,6 +32,7 @@ internal enum class ForkCheck(val title: String) {
     MessageClip("Message clip instead of the film: other link"),
     BatteryUse("Real battery use an hour"),
     ComingBack("Coming back to the app"),
+    SleepTimer("Sleep timer pauses the film"),
 }
 
 internal object ForkChecks {

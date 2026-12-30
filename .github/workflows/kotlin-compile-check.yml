@@ -47,7 +47,7 @@ jobs:
           find composeApp/src/commonTest composeApp/src/androidHostTest composeApp/src/androidFullHostTest -name "*.kt"
           ! -name "SmartSortingSituationsTest.kt" ! -name "ForkLanguageChoiceTest.kt"
           ! -name "SeekPreviewTapsTest.kt" ! -name "OriginalAudioPreferenceTest.kt"
-          ! -name "InAppLoggerSecretsTest.kt" ! -name "ForkSharedRequestsTest.kt"
+          ! -name "InAppLoggerSecretsTest.kt" ! -name "ForkLogSecretsTest.kt" ! -name "PlayerSleepTimerTest.kt" ! -name "ForkSharedRequestsTest.kt"
           ! -name "ForkNothingNextTest.kt" ! -name "ForkWatchedTicksTest.kt"
           ! -name "SeekPreviewKnownCopiesTest.kt" ! -name "ForkPlayerJobsTest.kt" ! -name "SeekPreviewLandingTest.kt"
           ! -name "ForkWarmClipSubtitleTest.kt" ! -name "ForkComingBackTest.kt" ! -name "ReachedPlaybackPositionTest.kt" -delete
@@ -57,7 +57,7 @@ jobs:
           ./gradlew :composeApp:testAndroidHostTest -Pnuvio.android.distribution=full --stacktrace
           --tests "*SmartSortingSituationsTest" --tests "*ForkLanguageChoiceTest" --tests "*SeekPreviewTapsTest"
           --tests "*OriginalAudioPreferenceTest"
-          --tests "*InAppLoggerSecretsTest" --tests "*ForkSharedRequestsTest"
+          --tests "*InAppLoggerSecretsTest" --tests "*ForkLogSecretsTest" --tests "*PlayerSleepTimerTest" --tests "*ForkSharedRequestsTest"
           --tests "*ForkNothingNextTest" --tests "*ForkWatchedTicksTest"
           --tests "*SeekPreviewKnownCopiesTest" --tests "*ForkPlayerJobsTest" --tests "*SeekPreviewLandingTest"
           --tests "*ForkWarmClipSubtitleTest" --tests "*ForkComingBackTest" --tests "*ReachedPlaybackPositionTest"
