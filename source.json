@@ -20,6 +20,16 @@
       "category": "entertainment",
       "versions": [
         {
+          "version": "1.1.0",
+          "buildVersion": "172",
+          "date": "2026-12-30T14:54:57Z",
+          "localizedDescription": "What's new in this build:\n• Includes everything from Nuvio Enhanced 1.1.0, with SportsHub and a new Live TV design.\n• The sleep timer is now one of the player buttons, with 90 minutes added. Find it behind the arrow, or move it to the bar.\n• Settings: the main page is back to how it looked before.\n\nInstall: sign it in Feather with the same certificate as your installed Nuvio and install it over the existing app (don't delete the old one).\n",
+          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-1.1.0-172/Nuvio-IMDb-1.1.0-172.ipa",
+          "size": 79817306,
+          "sha256": "22da914f9dc848d7a621b46a4084fc24f54518a21d385082b2fd73e029b23188",
+          "minOSVersion": "16.1"
+        },
+        {
           "version": "1.1.0-beta.11",
           "buildVersion": "169",
           "date": "2026-12-26T11:22:38Z",
@@ -107,16 +117,6 @@
           "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-1.1.0-beta.2-159/Nuvio-IMDb-1.1.0-beta.2-159.ipa",
           "size": 70311070,
           "sha256": "0a155436cd1374d7fb3907b5535f376a00043ff6542098f93609d1ef7ac554ab",
-          "minOSVersion": "16.1"
-        },
-        {
-          "version": "1.0.0",
-          "buildVersion": "157",
-          "date": "2026-11-16T08:27:33Z",
-          "localizedDescription": "What's new in this build:\n• The blurred band behind the tab bar at the bottom is gone. Only the floating tab bar pill is left.\n\nSame version number as before, so Feather won't show this as an update: install it again from the source to get these changes.\n\nInstall: sign it in Feather with the same certificate as your installed Nuvio and install it over the existing app (don't delete the old one).\n",
-          "downloadURL": "https://github.com/lalith14/NuvioMobile-Enhanced/releases/download/imdb-1.0.0-157/Nuvio-IMDb-1.0.0-157.ipa",
-          "size": 68813152,
-          "sha256": "fcec51366001315b56344867fc3a7de01b88780ccf46602b2e3bf8ede3d9b948",
           "minOSVersion": "16.1"
         }
       ],
